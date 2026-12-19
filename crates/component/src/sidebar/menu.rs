@@ -10,10 +10,10 @@ use crate::{
     v_flex,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyboardButton, KeyboardClickEvent, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
-    percentage, prelude::FluentBuilder,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyboardButton, KeyboardClickEvent,
+    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div, percentage, prelude::FluentBuilder,
 };
 use gpui_base::{A11yDisabledExt as _, LogicalStyledExt as _, TestSupportExt as _};
 use std::{
@@ -39,6 +39,7 @@ struct MenuRow {
     expanded: bool,
     collapsed: bool,
     submenu: Option<Entity<bool>>,
+    on_open_change: Option<OpenChange>,
     bounds: Cell<Bounds<Pixels>>,
     click_to_open: bool,
     click_to_toggle: bool,
@@ -49,23 +50,34 @@ impl MenuRow {
     fn activate(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) {
         if let Some(submenu) = &self.submenu {
             if self.click_to_open {
-                set_submenu_open(submenu, true, cx);
+                self.set_open(true, window, cx);
             } else if self.click_to_toggle {
-                set_submenu_open(submenu, !*submenu.read(cx), cx);
+                self.set_open(!*submenu.read(cx), window, cx);
             }
         }
         (self.handler)(event, window, cx);
     }
-}
 
-fn set_submenu_open(submenu: &Entity<bool>, open: bool, cx: &mut App) {
-    submenu.update(cx, |expanded, cx| {
-        if *expanded != open {
+    /// Opens or closes the row's submenu and reports the change to the owner of
+    /// a controlled item, which renders the value it keeps.
+    fn set_open(&self, open: bool, window: &mut Window, cx: &mut App) {
+        let Some(submenu) = &self.submenu else {
+            return;
+        };
+        if *submenu.read(cx) == open {
+            return;
+        }
+        submenu.update(cx, |expanded, cx| {
             *expanded = open;
             cx.notify();
+        });
+        if let Some(on_open_change) = &self.on_open_change {
+            on_open_change(&open, window, cx);
         }
-    });
+    }
 }
+
+type OpenChange = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
 fn remember_item(focus: &Entity<MenuFocus>, id: &ElementId, cx: &mut App) {
     if focus.read(cx).item.as_ref() != Some(id) {
@@ -238,17 +250,13 @@ fn navigate_menu(
                 (current + 1..rows.len())
                     .find(|&ix| rows[ix].parent == Some(current) && !rows[ix].disabled)
             } else {
-                if let Some(submenu) = &row.submenu {
-                    set_submenu_open(submenu, true, cx);
-                }
+                row.set_open(true, window, cx);
                 None
             }
         }
         key if key == close_key => {
             if row.expanded {
-                if let Some(submenu) = &row.submenu {
-                    set_submenu_open(submenu, false, cx);
-                }
+                row.set_open(false, window, cx);
                 None
             } else {
                 std::iter::successors(row.parent, |&ix| rows[ix].parent)
@@ -455,12 +463,16 @@ pub struct SidebarMenuItem {
     id: Option<ElementId>,
     icon: Option<Icon>,
     label: SharedString,
+    description: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    accessibility_description: Option<SharedString>,
     label_style: StyleRefinement,
     style: StyleRefinement,
     handler: ItemClick,
     active: bool,
     default_open: bool,
+    open: Option<bool>,
+    on_open_change: Option<OpenChange>,
     open_request: bool,
     click_to_open: bool,
     collapsed: bool,
@@ -468,7 +480,8 @@ pub struct SidebarMenuItem {
     children: Vec<Self>,
     suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
     disabled: bool,
-    context_menu: Option<Rc<dyn Fn(PopupMenu, &mut Window, &mut App) -> PopupMenu + 'static>>,
+    context_menu:
+        Option<Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>>,
 }
 
 impl SidebarMenuItem {
@@ -478,13 +491,17 @@ impl SidebarMenuItem {
             id: None,
             icon: None,
             label: label.into(),
+            description: None,
             accessibility_label: None,
+            accessibility_description: None,
             label_style: StyleRefinement::default(),
             style: StyleRefinement::default(),
             handler: Rc::new(|_, _, _| {}),
             active: false,
             collapsed: false,
             default_open: false,
+            open: None,
+            on_open_change: None,
             open_request: false,
             click_to_open: false,
             click_to_toggle: false,
@@ -526,6 +543,18 @@ impl SidebarMenuItem {
         self
     }
 
+    /// Set a second line under the label, in smaller muted text.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Set the accessibility description of the item row, read after its name.
+    pub fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.accessibility_description = Some(description.into());
+        self
+    }
+
     /// Set the active state of the menu item
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
@@ -552,6 +581,24 @@ impl SidebarMenuItem {
     /// This only used on initial render, the internal state will be used afterwards.
     pub fn default_open(mut self, open: bool) -> Self {
         self.default_open = open;
+        self
+    }
+
+    /// Set whether the submenu is open, making the item controlled: the menu
+    /// shows this value and reports the user's changes to
+    /// [`on_open_change`](Self::on_open_change), and the owner renders the
+    /// value it keeps.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Called when the user opens or closes the submenu, with the new state.
+    pub fn on_open_change(
+        mut self,
+        callback: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(callback));
         self
     }
 
@@ -623,7 +670,7 @@ impl SidebarMenuItem {
     /// Set the context menu for the menu item.
     pub fn context_menu(
         mut self,
-        f: impl Fn(PopupMenu, &mut Window, &mut App) -> PopupMenu + 'static,
+        f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
         self.context_menu = Some(Rc::new(f));
         self
@@ -683,8 +730,10 @@ impl SidebarMenuItem {
         let default_open = self.default_open;
         let open_state = self.is_submenu().then(|| {
             let state = window.use_keyed_state(id.clone(), cx, |_, _| default_open);
-            if self.open_request {
-                // Read below in this same render, so nothing to notify.
+            // Read below in this same render, so nothing to notify.
+            if let Some(open) = self.open {
+                state.update(cx, |state, _| *state = open);
+            } else if self.open_request {
                 state.update(cx, |open, _| *open = true);
             }
             state
@@ -698,6 +747,7 @@ impl SidebarMenuItem {
             expanded,
             collapsed: self.collapsed,
             submenu: open_state,
+            on_open_change: self.on_open_change.clone(),
             bounds: Cell::default(),
             click_to_open: self.click_to_open,
             click_to_toggle: self.click_to_toggle,
@@ -729,7 +779,9 @@ impl SidebarMenuItem {
 /// row element itself, so the row keeps its own accessibility node.
 fn with_context_menu(
     row: AnyElement,
-    context_menu: Option<Rc<dyn Fn(PopupMenu, &mut Window, &mut App) -> PopupMenu + 'static>>,
+    context_menu: Option<
+        Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>,
+    >,
 ) -> AnyElement {
     match context_menu {
         Some(context_menu) => div()
@@ -794,6 +846,10 @@ impl PreparedItem {
                     .test_support()
                     .role(Role::TreeItem)
                     .aria_label(accessibility_label.unwrap_or_else(|| label_text.clone()))
+                    .when_some(
+                        item.accessibility_description.clone(),
+                        |this, description| this.aria_description(description),
+                    )
                     .aria_selected(is_active)
                     .when(is_focused, |this| this.aria_active_descendant())
                     .when(is_submenu && !is_collapsed, |this| {
@@ -825,28 +881,52 @@ impl PreparedItem {
                         })
                     })
                     .when(!is_collapsed, |this| {
-                        this.h_7()
-                            .child(
-                                h_flex()
-                                    .flex_row_dir(cx)
-                                    .flex_1()
-                                    .gap_x_2()
-                                    .justify_between()
-                                    .overflow_x_hidden()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_start(cx)
-                                            .refine_style(&item.label_style)
-                                            .child(item.label.clone()),
-                                    )
-                                    .when_some(item.suffix.clone(), |this, suffix| {
-                                        this.child(suffix(window, cx).into_any_element())
-                                    }),
-                            )
-                            .when_some(row.submenu.clone(), |this, open_state| {
+                        this.map(|this| {
+                            if item.description.is_some() {
+                                this.min_h_7()
+                            } else {
+                                this.h_7()
+                            }
+                        })
+                        .child(
+                            h_flex()
+                                .flex_row_dir(cx)
+                                .flex_1()
+                                .gap_x_2()
+                                .justify_between()
+                                .overflow_x_hidden()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_start(cx)
+                                                .refine_style(&item.label_style)
+                                                .child(item.label.clone()),
+                                        )
+                                        .when_some(
+                                            item.description.clone(),
+                                            |this, description| {
+                                                this.child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_start(cx)
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(description),
+                                                )
+                                            },
+                                        ),
+                                )
+                                .when_some(item.suffix.clone(), |this, suffix| {
+                                    this.child(suffix(window, cx).into_any_element())
+                                }),
+                        )
+                        .when_some(
+                            row.submenu.clone(),
+                            |this, open_state| {
                                 this.child(
                                     Button::new("caret")
                                         .xsmall()
@@ -877,19 +957,17 @@ impl PreparedItem {
                                         )
                                         .when(!is_disabled, |this| {
                                             this.on_click({
-                                                move |_, _, cx| {
+                                                let row = row.clone();
+                                                move |_, window, cx| {
                                                     // Avoid trigger item click, just expand/collapse submenu
                                                     cx.stop_propagation();
-                                                    set_submenu_open(
-                                                        &open_state,
-                                                        !*open_state.read(cx),
-                                                        cx,
-                                                    );
+                                                    row.set_open(!*open_state.read(cx), window, cx);
                                                 }
                                             })
                                         }),
                                 )
-                            })
+                            },
+                        )
                     })
                     .when(is_disabled, |this| {
                         this.text_color(cx.theme().muted_foreground)
@@ -1266,6 +1344,92 @@ mod tests {
         assert!(
             submenus.is_empty(),
             "a disabled item keeps its submenu closed"
+        );
+    }
+
+    #[gpui::test]
+    fn a_controlled_item_shows_its_owners_open_state(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, MouseButton, Render};
+        use gpui_base::test_support::find_all;
+
+        struct MenuHarness {
+            open: bool,
+            requests: Vec<bool>,
+        }
+
+        impl Render for MenuHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let this = cx.entity().downgrade();
+                SidebarMenu::new()
+                    .child(
+                        SidebarMenuItem::new("Projects")
+                            .description("2 threads")
+                            .accessibility_description("Running")
+                            .open(self.open)
+                            .on_open_change(move |open, _, cx| {
+                                _ = this.update(cx, |this, _| this.requests.push(*open));
+                            })
+                            .children([SidebarMenuItem::new("Overview")]),
+                    )
+                    .render("controlled-menu", window, cx)
+            }
+        }
+
+        cx.update(crate::init);
+        let (harness, cx) = cx.add_window_view(|_, _| MenuHarness {
+            open: true,
+            requests: Vec::new(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let projects = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                find_all(window, &[], &"sidebar-item".into())
+                    .into_iter()
+                    .find(|item| item.label() == Some("Projects"))
+                    .expect("the item is drawn")
+            })
+        };
+        let item = projects(cx);
+        assert_eq!(
+            item.expanded(),
+            Some(true),
+            "the item opens as its owner says"
+        );
+        assert_eq!(item.description(), Some("Running"));
+
+        let caret = cx
+            .update(|window, _| {
+                find_all(window, &[], &"caret".into())
+                    .into_iter()
+                    .find(|caret| caret.label() == Some("Toggle Projects submenu"))
+            })
+            .expect("the item shows its caret");
+        let position = caret.bounds().center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            harness.read_with(cx, |h, _| h.requests.clone()),
+            vec![false]
+        );
+        assert_eq!(
+            projects(cx).expanded(),
+            Some(true),
+            "an owner that keeps the item open keeps it open"
+        );
+
+        harness.update(cx, |h, cx| {
+            h.open = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            projects(cx).expanded(),
+            Some(false),
+            "the owner closes the item"
         );
     }
 
