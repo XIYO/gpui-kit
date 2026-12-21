@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::{
     ActiveTheme, Disableable, ElementExt, IconName, Selectable, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonVariants, Toggle},
     h_flex,
     input::{
         Enter, Escape, IndentInline, Input, InputBaseState, InputEvent, InputState, OutdentInline,
@@ -21,6 +21,37 @@ use crate::{
 };
 
 const CONTEXT: &'static str = "SearchPanel";
+
+/// An editor search option a custom find field can show in its suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SearchOption {
+    /// Distinguish uppercase and lowercase letters.
+    MatchCase,
+    /// Keep results bounded by non-word characters.
+    WholeWord,
+}
+
+impl SearchOption {
+    /// Build the same compact, named toggle the editor uses. Set the
+    /// positive option value and handle changes with [`Toggle::on_click`].
+    pub fn toggle(self, id: impl Into<gpui::ElementId>, checked: bool, cx: &App) -> Toggle {
+        let (icon, label) = match self {
+            Self::MatchCase => (IconName::CaseSensitive, t!("Input.Match Case")),
+            Self::WholeWord => (IconName::WholeWord, t!("Input.Whole Word")),
+        };
+        Toggle::new(id)
+            .xsmall()
+            .checked(checked)
+            .tooltip(label)
+            .icon(icon)
+            .when(checked, |toggle| {
+                toggle
+                    .bg(cx.theme().primary)
+                    .text_color(cx.theme().primary_foreground)
+            })
+    }
+}
 
 actions!(
     input,
@@ -190,10 +221,9 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         cx.notify();
     }
 
-    /// Toggle whole-word matching in the editor and mirror its recomputed
+    /// Set whole-word matching in the editor and mirror its recomputed
     /// session back into the panel.
-    fn toggle_whole_word(&mut self, cx: &mut Context<Self>) {
-        let whole_word = !self.session.is_whole_word();
+    fn set_whole_word(&mut self, whole_word: bool, cx: &mut Context<Self>) {
         let editor = self.editor.clone();
         let _ = editor.update(cx, |state, cx| {
             state.set_search_whole_word(whole_word, cx);
@@ -390,32 +420,33 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                                         h_flex()
                                             .gap_1()
                                             .child(
-                                                Button::new("case-insensitive")
-                                                    .selected(!self.session.case_insensitive)
-                                                    .toggled(!self.session.case_insensitive)
-                                                    .xsmall()
-                                                    .compact()
-                                                    .text()
-                                                    .icon(IconName::CaseSensitive)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.session.case_insensitive =
-                                                            !this.session.case_insensitive;
-                                                        this.update_search_query(None, cx);
-                                                        cx.notify();
-                                                    })),
+                                                SearchOption::MatchCase
+                                                    .toggle(
+                                                        "case-insensitive",
+                                                        !self.session.case_insensitive,
+                                                        cx,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        |this, &checked: &bool, _, cx| {
+                                                            this.session.case_insensitive =
+                                                                !checked;
+                                                            this.update_search_query(None, cx);
+                                                            cx.notify();
+                                                        },
+                                                    )),
                                             )
                                             .child(
-                                                Button::new("whole-word")
-                                                    .selected(self.session.is_whole_word())
-                                                    .toggled(self.session.is_whole_word())
-                                                    .xsmall()
-                                                    .compact()
-                                                    .text()
-                                                    .icon(IconName::WholeWord)
-                                                    .tooltip(t!("Input.Whole Word"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_whole_word(cx);
-                                                    })),
+                                                SearchOption::WholeWord
+                                                    .toggle(
+                                                        "whole-word",
+                                                        self.session.is_whole_word(),
+                                                        cx,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        |this, &checked: &bool, _, cx| {
+                                                            this.set_whole_word(checked, cx);
+                                                        },
+                                                    )),
                                             ),
                                     )
                                     .small()

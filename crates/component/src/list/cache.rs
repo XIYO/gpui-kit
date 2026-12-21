@@ -186,6 +186,25 @@ impl RowsCache {
         path
     }
 
+    /// Update navigation indices between paints, keeping the last measured
+    /// sizes until layout measures the new rows. No allocation for a stable list.
+    pub(crate) fn sync_counts(
+        &mut self,
+        sections: usize,
+        cx: &App,
+        count: impl Fn(usize, &App) -> usize,
+    ) {
+        if self.sections.len() != sections
+            || self
+                .sections
+                .iter()
+                .enumerate()
+                .any(|(ix, &n)| n != count(ix, cx))
+        {
+            self.prepare_if_needed(sections, self.measured_size, cx, count);
+        }
+    }
+
     pub(crate) fn prepare_if_needed<F>(
         &mut self,
         sections_count: usize,

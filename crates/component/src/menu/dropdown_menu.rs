@@ -37,6 +37,7 @@ pub struct DropdownMenuPopover<T: Selectable + IntoElement + 'static> {
     id: ElementId,
     anchor: Anchor,
     trigger: T,
+    trigger_style: Option<gpui::StyleRefinement>,
     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
 }
@@ -55,6 +56,7 @@ where
             id: SharedString::from(format!("dropdown-menu:{:?}", id)).into(),
             anchor: anchor.into(),
             trigger,
+            trigger_style: None,
             builder: Rc::new(builder),
             on_open_change: None,
         }
@@ -63,6 +65,16 @@ where
     /// Set the anchor corner for the dropdown menu popover.
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
         self.anchor = anchor.into();
+        self
+    }
+
+    /// Style the layout container that anchors the menu.
+    ///
+    /// This forwards to [`Popover::trigger_style`]. To share the remaining
+    /// row width with a sibling, give the trigger button full width and its
+    /// container a flex allocation. The menu keeps its own content sizing.
+    pub fn trigger_style(mut self, style: gpui::StyleRefinement) -> Self {
+        self.trigger_style = Some(style);
         self
     }
 
@@ -113,6 +125,7 @@ where
             .appearance(false)
             .overlay_closable(false)
             .trigger(self.trigger)
+            .when_some(self.trigger_style, |this, style| this.trigger_style(style))
             .anchor(self.anchor)
             .when_some(self.on_open_change, |this, callback| {
                 this.on_open_change(move |open, window, cx| callback(open, window, cx))
@@ -287,6 +300,40 @@ mod tests {
     actions!(dropdown_menu_test, [CopyText]);
 
     const CONTEXT: &str = "dropdown_menu_test";
+
+    #[gpui::test]
+    fn flex_trigger_shares_the_row_without_covering_its_sibling(cx: &mut TestAppContext) {
+        struct Row;
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::h_flex()
+                    .w(px(240.))
+                    .child(
+                        Button::new("levels")
+                            .label("Low")
+                            .w_full()
+                            .dropdown_menu(|menu, _, _| menu.label("Levels"))
+                            .trigger_style(gpui::StyleRefinement::default().flex_1().min_w_0()),
+                    )
+                    .child(Button::new("extra").w(px(60.)).flex_none().label("Fast"))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        cx.update(|window, cx| {
+            use gpui_base::test_support::find;
+            window.draw(cx).clear(cx);
+            let levels = find(window, &[], &ElementId::from("levels"))
+                .unwrap()
+                .bounds();
+            let extra = find(window, &[], &ElementId::from("extra"))
+                .unwrap()
+                .bounds();
+            assert_eq!(levels.size.width, px(180.));
+            assert_eq!(levels.right(), extra.left());
+            assert_eq!(extra.size.width, px(60.));
+        });
+    }
 
     /// The story shape: the key binding lives in the key context of the
     /// trigger's ancestor, the menu names no `action_context`, and other

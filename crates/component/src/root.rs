@@ -680,6 +680,19 @@ impl WindowState {
         window: &mut Window,
         cx: &mut Context<'_, WindowState>,
     ) {
+        // With no exit animation there will be no blur during the exit.
+        // A field retained for reuse may still hold focus after its dialog
+        // is removed, so restore the trigger in the same step as Escape.
+        if self
+            .active_dialogs
+            .iter()
+            .rev()
+            .find(|dialog| !dialog.closing)
+            .is_some_and(|dialog| !dialog.exit_enabled.get())
+        {
+            self.close_dialog(window, cx);
+            return;
+        }
         if let Some(handle) = self.close_dialog_internal(window, cx) {
             // The dialog left behind for its exit transition must not look
             // like a newly opened dialog later, so compare what stays open.

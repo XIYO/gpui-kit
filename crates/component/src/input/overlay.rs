@@ -910,6 +910,25 @@ mod tests {
         state.read_with(&cx, |state, _| {
             assert_eq!(state.search_session().query, "host");
         });
+        // The two options keep independent state and must preserve the
+        // field's contents and the active editor session when clicked.
+        #[cfg(feature = "test-support")]
+        for id in ["case-insensitive", "whole-word"] {
+            let center = cx.update(|window, _| {
+                let toggle = gpui_base::test_support::find(window, &[], &gpui::ElementId::from(id))
+                    .expect("search toggle");
+                assert!(toggle.label().is_some_and(|text| !text.is_empty()));
+                toggle.bounds().center()
+            });
+            cx.simulate_click(center, gpui::Modifiers::default());
+            cx.run_until_parked();
+            state.read_with(&cx, |editor, _| {
+                let session = editor.search_session();
+                assert_eq!(session.query, "host");
+                assert!(!session.case_insensitive);
+                assert_eq!(session.is_whole_word(), id == "whole-word");
+            });
+        }
     }
 
     /// A completion that replaces a closed menu must insert over its own word.

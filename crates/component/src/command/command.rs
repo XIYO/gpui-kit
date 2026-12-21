@@ -232,7 +232,7 @@ impl Command {
     /// Set whether to draw the surrounding border and rounding, default: `true`.
     ///
     /// Turn it off when the palette already sits inside a frame of its own,
-    /// such as a [`crate::Dialog`].
+    /// such as a [`Dialog`](crate::dialog::Dialog).
     pub fn bordered(mut self, bordered: bool) -> Self {
         self.options.bordered = bordered;
         self
@@ -266,7 +266,7 @@ impl Command {
 /// Sizes the search field: its height, text and icon follow [`crate::input::Input`]'s
 /// sizes, default: `Size::Medium`.
 ///
-/// A palette opened on its own, such as in a [`crate::Dialog`], is usually
+/// A palette opened on its own, such as in a [`Dialog`](crate::dialog::Dialog), is usually
 /// `large`; one inline in a form or a popover keeps the default or `small`.
 impl Sizable for Command {
     fn with_size(mut self, size: impl Into<Size>) -> Self {

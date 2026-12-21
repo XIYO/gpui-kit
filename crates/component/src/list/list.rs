@@ -138,6 +138,7 @@ pub enum ListEvent {
 }
 
 struct ListOptions {
+    render_all_for_accessibility: bool,
     scroll_bounce: Option<bool>,
     size: Size,
     scrollbar_visible: bool,
@@ -151,6 +152,7 @@ struct ListOptions {
 impl Default for ListOptions {
     fn default() -> Self {
         Self {
+            render_all_for_accessibility: false,
             scroll_bounce: None,
             size: Size::default(),
             scrollbar_visible: true,
@@ -537,6 +539,12 @@ where
         self.focus_handle(cx).focus(window, cx);
     }
 
+    /// Whether an IME is composing text in the search field. A host can
+    /// leave confirmation and cancellation to the IME during composition.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.searchable && self.query_input.read(cx).is_composing()
+    }
+
     /// Return true if either the list or the search input is focused.
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.focus_handle.is_focused(window) || self.query_input.focus_handle(cx).is_focused(window)
@@ -716,8 +724,10 @@ where
     /// Whether the selection still points at a row: results that arrive after
     /// it was made may have fewer.
     pub(crate) fn selected_item_exists(&self, cx: &App) -> bool {
-        self.selected_index
-            .is_some_and(|ix| ix.row < self.delegate.items_count(ix.section, cx))
+        self.selected_index.is_some_and(|ix| {
+            ix.section < self.delegate.sections_count(cx).max(1)
+                && ix.row < self.delegate.items_count(ix.section, cx)
+        })
     }
 
     /// Select the first row, even before the rows have been laid out.
@@ -788,8 +798,8 @@ where
         self._search_task = cx.spawn_in(window, async move |this, window| {
             search.await;
 
-            _ = this.update_in(window, |this, _, _| {
-                this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+            _ = this.update_in(window, |this, window, cx| {
+                this.scroll_to_row(0, ScrollStrategy::Top, window, cx);
                 this.last_query = Some(query);
             });
 
@@ -863,7 +873,19 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.rows_cache.len() == 0 {
+        self.confirm_selection(confirm.secondary, window, cx);
+    }
+
+    /// Confirm the highlighted item from this list or an external search field.
+    /// A filter can change the delegate before layout catches up. Never confirm
+    /// a removed or disabled row, even when its old position is still cached.
+    pub fn confirm_selection(
+        &mut self,
+        secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selectable || self.is_composing(cx) || !self.selected_item_exists(cx) {
             return;
         }
 
@@ -872,8 +894,11 @@ where
             return;
         };
 
+        if self.delegate.is_item_disabled(ix, cx) {
+            return;
+        }
         self.delegate.set_selected_index(Some(ix), window, cx);
-        self.delegate.confirm(confirm.secondary, window, cx);
+        self.delegate.confirm(secondary, window, cx);
         cx.emit(ListEvent::Confirm(ix));
         cx.notify();
     }
@@ -904,13 +929,7 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.rows_cache.len() == 0 {
-            return;
-        }
-
-        if let Some(ix) = self.adjacent_enabled_item(false, cx) {
-            self.select_item(ix, window, cx);
-        }
+        self.select_previous(window, cx);
     }
 
     pub(crate) fn on_action_select_next(
@@ -919,11 +938,26 @@ where
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.rows_cache.len() == 0 {
-            return;
-        }
+        self.select_next(window, cx);
+    }
 
-        if let Some(ix) = self.adjacent_enabled_item(true, cx) {
+    /// Move to the previous enabled row, wrapping at the start. Focus stays
+    /// with the caller, for example a search input rendered outside the list.
+    pub fn select_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_selection(false, window, cx);
+    }
+
+    /// Move to the next enabled row, wrapping at the end. Does not move focus.
+    pub fn select_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_selection(true, window, cx);
+    }
+
+    fn step_selection(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows_cache
+            .sync_counts(self.delegate.sections_count(cx).max(1), cx, |ix, cx| {
+                self.delegate.items_count(ix, cx)
+            });
+        if let Some(ix) = self.adjacent_enabled_item(forward, cx) {
             self.select_item(ix, window, cx);
         }
     }
@@ -1094,6 +1128,42 @@ where
             })
     }
 
+    /// Render the same item, header or footer in the two scroll containers.
+    fn render_entry(
+        &mut self,
+        entry: RowEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div().w_full().flex_none().children(match entry {
+            RowEntry::Entry(index) => {
+                Some(self.render_list_item(index, window, cx).into_any_element())
+            }
+            RowEntry::SectionHeader(section) => self
+                .delegate_mut()
+                .render_section_header(section, window, cx)
+                .map(|r| r.into_any_element()),
+            RowEntry::SectionFooter(section) => self
+                .delegate_mut()
+                .render_section_footer(section, window, cx)
+                .map(|r| r.into_any_element()),
+        })
+    }
+
+    fn all_rows_visible_to_accessibility(&self, window: &Window, cx: &App) -> bool {
+        self.options.render_all_for_accessibility
+            && window.is_a11y_active()
+            && !self.delegate.has_more(cx)
+    }
+
+    fn scroll_to_row(&mut self, index: usize, strategy: ScrollStrategy, window: &Window, cx: &App) {
+        if self.all_rows_visible_to_accessibility(window, cx) {
+            self.scroll_handle.base_handle().scroll_to_item(index);
+        } else {
+            self.scroll_handle.scroll_to_item(index, strategy);
+        }
+    }
+
     fn render_items(
         &mut self,
         items_count: usize,
@@ -1135,64 +1205,58 @@ where
             .when(items_count == 0, |this| {
                 this.child(self.delegate.render_empty(window, cx))
             })
-            .when(items_count > 0, {
-                |this| {
-                    this.child(
-                        v_virtual_list(
-                            cx.entity(),
-                            "virtual-list",
-                            rows_cache.entries_sizes.clone(),
-                            move |list, visible_range: Range<usize>, window, cx| {
-                                list.load_more_if_need(
-                                    entities_count,
-                                    visible_range.end,
-                                    window,
-                                    cx,
-                                );
-
-                                // NOTE: Here the v_virtual_list would not able to have gap_y,
-                                // because the section header, footer is always have rendered as a empty child item,
-                                // even the delegate give a None result.
-
-                                visible_range
-                                    .map(|ix| {
-                                        let Some(entry) = rows_cache.get(ix) else {
-                                            return div();
-                                        };
-
-                                        div().children(match entry {
-                                            RowEntry::Entry(index) => Some(
-                                                list.render_list_item(index, window, cx)
-                                                    .into_any_element(),
-                                            ),
-                                            RowEntry::SectionHeader(section_ix) => list
-                                                .delegate_mut()
-                                                .render_section_header(section_ix, window, cx)
-                                                .map(|r| r.into_any_element()),
-                                            RowEntry::SectionFooter(section_ix) => list
-                                                .delegate_mut()
-                                                .render_section_footer(section_ix, window, cx)
-                                                .map(|r| r.into_any_element()),
-                                        })
-                                    })
-                                    .collect::<Vec<_>>()
-                            },
-                        )
-                        .with_item_to_measure_index(item_to_measure_index)
-                        .paddings(self.options.paddings.clone())
-                        .when(self.options.max_height.is_some(), |this| {
-                            this.with_sizing_behavior(ListSizingBehavior::Infer)
+            .when(items_count > 0, |this| {
+                let content = if self.all_rows_visible_to_accessibility(window, cx) {
+                    let rows = v_flex()
+                        .id("list-rows")
+                        .size_full()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll_handle.base_handle())
+                        .refine_style(&StyleRefinement {
+                            padding: self.options.paddings.clone(),
+                            ..Default::default()
                         })
-                        .track_scroll(&scroll_handle)
-                        .map(|list| {
-                            gpui_base::ScrollBounce::new("list-scroll-bounce", &scroll_handle, list)
-                                .when_some(self.options.scroll_bounce, |bounce, on| {
-                                    bounce.enabled(on)
-                                })
-                        })
-                        .into_any_element(),
+                        .children(
+                            rows_cache
+                                .entities
+                                .iter()
+                                .copied()
+                                .map(|entry| self.render_entry(entry, window, cx)),
+                        );
+                    gpui_base::ScrollBounce::new(
+                        "list-scroll-bounce",
+                        scroll_handle.base_handle(),
+                        rows,
                     )
-                }
+                } else {
+                    let rows = v_virtual_list(
+                        cx.entity(),
+                        "virtual-list",
+                        rows_cache.entries_sizes.clone(),
+                        move |list, visible_range: Range<usize>, window, cx| {
+                            list.load_more_if_need(entities_count, visible_range.end, window, cx);
+                            visible_range
+                                .map(|ix| {
+                                    rows_cache
+                                        .get(ix)
+                                        .map(|entry| list.render_entry(entry, window, cx))
+                                        .unwrap_or_else(div)
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .with_item_to_measure_index(item_to_measure_index)
+                    .paddings(self.options.paddings.clone())
+                    .when(self.options.max_height.is_some(), |this| {
+                        this.with_sizing_behavior(ListSizingBehavior::Infer)
+                    })
+                    .track_scroll(&scroll_handle);
+                    gpui_base::ScrollBounce::new("list-scroll-bounce", &scroll_handle, rows)
+                };
+                this.child(
+                    content.when_some(self.options.scroll_bounce, |bounce, on| bounce.enabled(on)),
+                )
             })
             .when(scrollbar_visible, |this| {
                 this.child(Scrollbar::vertical(&scroll_handle).viewport_from_layout())
@@ -1223,7 +1287,7 @@ where
         // Scroll to the selected item if it is set.
         if let Some((ix, strategy)) = self.deferred_scroll_to_index.take() {
             if let Some(item_ix) = self.rows_cache.position_of(&ix) {
-                self.scroll_handle.scroll_to_item(item_ix, strategy);
+                self.scroll_to_row(item_ix, strategy, window, cx);
             }
         }
 
@@ -1354,6 +1418,15 @@ where
         self
     }
 
+    /// Keep all items of a bounded list in the accessibility tree while an
+    /// assistive client is connected. Each item retains its real controls
+    /// and action handlers, including outside the viewport. The default is
+    /// virtual rendering. Lists with more data to load stay virtual.
+    pub fn render_all_for_accessibility(mut self, enabled: bool) -> Self {
+        self.options.render_all_for_accessibility = enabled;
+        self
+    }
+
     /// Sets the placeholder text for the search input.
     pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.options.search_placeholder = Some(placeholder.into());
@@ -1433,6 +1506,10 @@ mod measurement_tests {
         fn items_count(&self, section: usize, _: &App) -> usize {
             self.counts[section]
         }
+        fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+            Some(format!("choice-{}-{}", ix.section, ix.row).into())
+        }
+
         fn set_selected_index(
             &mut self,
             _: Option<IndexPath>,
@@ -1460,6 +1537,85 @@ mod measurement_tests {
                 .h(px(200.))
                 .child(List::new(&self.0).scroll_bounce(true).size_full())
         }
+    }
+
+    #[gpui::test]
+    fn searchable_list_arrows_and_enter_keep_the_query_and_confirm_a_row(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            BounceList(cx.new(|cx| {
+                ListState::new(Delegate { counts: vec![3] }, window, cx).searchable(true)
+            }))
+        });
+        let list = view.read_with(cx, |v, _| v.0.clone());
+        let confirmed = Rc::new(Cell::new(None));
+        let result = confirmed.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&list, move |_, event: &ListEvent, _| {
+                if let ListEvent::Confirm(ix) = event {
+                    result.set(Some(ix.row));
+                }
+            })
+            .detach();
+            list.update(cx, |list, cx| list.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("한글");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(confirmed.get(), Some(1));
+        list.read_with(cx, |list, cx| {
+            assert_eq!(list.query_input.read(cx).value().as_ref(), "한글");
+        });
+        cx.update(|window, cx| {
+            use gpui::EntityInputHandler as _;
+            let input = list.read(cx).query_input.clone();
+            assert!(!list.read(cx).is_composing(cx));
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "ㅌ", None, window, cx);
+            });
+            assert!(list.read(cx).is_composing(cx));
+            input.update(cx, |input, cx| input.unmark_text(window, cx));
+            assert!(!list.read(cx).is_composing(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn removing_a_section_before_the_next_frame_cannot_confirm_a_stale_row(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            BounceList(cx.new(|cx| ListState::new(Delegate { counts: vec![1, 2] }, window, cx)))
+        });
+        let list = view.read_with(cx, |v, _| v.0.clone());
+        let confirmed = Rc::new(Cell::new(None));
+        let result = confirmed.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&list, move |_, event: &ListEvent, _| {
+                if let ListEvent::Confirm(ix) = event {
+                    result.set(Some(*ix));
+                }
+            })
+            .detach();
+            crate::test_redraw(window, cx);
+            list.update(cx, |list, cx| {
+                list.set_selected_index(Some(IndexPath::new(1).section(1)), window, cx);
+                list.delegate_mut().counts = vec![1];
+                list.on_action_confirm(&Confirm { secondary: false }, window, cx);
+            });
+        });
+        assert_eq!(confirmed.get(), None);
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.delegate_mut().counts = vec![0, 0, 1];
+                list.on_action_select_next(&SelectDown, window, cx);
+                assert_eq!(list.selected_index(), Some(IndexPath::new(0).section(2)));
+                list.on_action_confirm(&Confirm { secondary: false }, window, cx);
+            });
+        });
+        assert_eq!(confirmed.get(), Some(IndexPath::new(0).section(2)));
     }
 
     #[gpui::test]
@@ -1688,6 +1844,56 @@ mod measurement_tests {
                 });
                 div()
             },
+        );
+    }
+
+    #[gpui::test]
+    fn accessible_finite_list_exposes_real_rows_and_reveals_the_selection(cx: &mut TestAppContext) {
+        struct Choices(Entity<ListState<Delegate>>);
+        impl Render for Choices {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(260.))
+                    .h(px(150.))
+                    .child(List::new(&self.0).render_all_for_accessibility(true))
+            }
+        }
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            Choices(cx.new(|cx| {
+                ListState::new(
+                    Delegate {
+                        counts: vec![3, 0, 35],
+                    },
+                    w,
+                    cx,
+                )
+            }))
+        });
+        let list = view.read_with(cx, |v, _| v.0.clone());
+        cx.simulate_accessibility_activation();
+        cx.update(|w, cx| crate::test_redraw(w, cx));
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert_eq!(tree.matches("choice-2-34").count(), 1);
+        assert_eq!(tree.matches("choice-0-0").count(), 1);
+        cx.update(|w, cx| {
+            list.update(cx, |state, cx| {
+                state.select_previous(w, cx);
+                assert_eq!(state.selected_index(), Some(IndexPath::new(34).section(2)));
+            });
+        });
+        cx.run_until_parked();
+        assert!(list.read_with(cx, |state, _| state.scroll_handle().offset().y < px(0.)));
+        cx.update(|w, cx| {
+            list.update(cx, |state, cx| {
+                state.select_next(w, cx);
+                assert_eq!(state.selected_index(), Some(IndexPath::new(0)));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            list.read_with(cx, |state, _| state.scroll_handle().offset().y),
+            px(0.)
         );
     }
 

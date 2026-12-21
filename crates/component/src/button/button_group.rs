@@ -79,6 +79,37 @@ impl ButtonGroup {
         self
     }
 
+    /// Use a compact control when the full group cannot fit its assigned space.
+    ///
+    /// The group is measured with its current labels, icons, font and padding.
+    /// Only the chosen control is painted or receives input. The fallback is
+    /// built lazily and should present the same choices and selection.
+    ///
+    /// The returned [`gpui::ContainerQuery`] fills its parent by default. Give
+    /// it a height and a width or a flex allocation, for example
+    /// `.collapse_to(|_, _| menu_button).h_6().flex_1().min_w_0()`.
+    pub fn collapse_to<E: IntoElement + 'static>(
+        self,
+        fallback: impl FnOnce(&mut Window, &mut App) -> E + 'static,
+    ) -> gpui::ContainerQuery {
+        gpui::container_query(move |bounds, window, cx| {
+            let mut group = self.into_any_element();
+            let natural = group.layout_as_root(
+                gpui::size(
+                    gpui::AvailableSpace::MaxContent,
+                    gpui::AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            );
+            if natural.width <= bounds.width && natural.height <= bounds.height {
+                group
+            } else {
+                fallback(window, cx).into_any_element()
+            }
+        })
+    }
+
     /// With the compact mode for the ButtonGroup.
     ///
     /// See also: [`Button::compact()`]
@@ -446,6 +477,82 @@ mod tests {
         assert_eq!(clicks.get(), 0);
         cx.simulate_click(point(px(10.), px(540.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn collapse_measures_the_group_and_only_activates_the_visible_choice(cx: &mut TestAppContext) {
+        struct Picker {
+            clicks: Rc<Cell<usize>>,
+            compact_builds: Rc<Cell<usize>>,
+        }
+        impl Render for Picker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let fallback = self.clicks.clone();
+                let compact_builds = self.compact_builds.clone();
+                ButtonGroup::new("choices")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("short")
+                            .label("Low")
+                            .selected(true)
+                            .aria_selected(true)
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .child(Button::new("wide").label("긴 두 번째 선택 / A wider label"))
+                    .collapse_to(move |_, _| {
+                        compact_builds.set(compact_builds.get() + 1);
+                        Button::new("compact")
+                            .small()
+                            .label("Low")
+                            .on_click(move |_, _, _| fallback.set(fallback.get() + 10))
+                    })
+                    .w_full()
+                    .h_6()
+            }
+        }
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let compact_builds = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            let compact_builds = compact_builds.clone();
+            move |_, _| Picker {
+                clicks,
+                compact_builds,
+            }
+        });
+        for (width, id, absent, total) in [
+            (800., "short", "compact", 1),
+            (80., "compact", "short", 11),
+            (800., "short", "compact", 12),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(90.)));
+            cx.run_until_parked();
+            let builds = compact_builds.get();
+            let at = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                use gpui_base::test_support::find;
+                assert!(
+                    find(window, &[], &ElementId::from(absent)).is_none(),
+                    "inactive {absent}"
+                );
+                let item = find(window, &[], &ElementId::from(id)).expect("visible item");
+                assert!(item.visible());
+                if id == "short" {
+                    assert_eq!(item.selected(), Some(true));
+                    assert_eq!(item.checked(), Some(true));
+                }
+                item.bounds().center()
+            });
+            if id == "short" {
+                assert_eq!(builds, compact_builds.get(), "unused menu was built");
+            }
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(clicks.get(), total);
+        }
     }
 
     #[gpui::test]

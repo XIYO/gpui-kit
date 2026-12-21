@@ -116,10 +116,7 @@ impl Render for Host {
 
 /// The text painted into a window showing the diff.
 fn painted_texts(cx: &mut TestAppContext, state: Entity<DiffState>) -> Vec<String> {
-    let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| Host { state }
-    });
+    let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |_, _| Host { state });
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|window, cx| {

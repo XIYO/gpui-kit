@@ -97,10 +97,11 @@ impl LayoutMode {
 
     /// Create an auto grow input mode with given min and max rows.
     pub(super) fn auto_grow(min_rows: usize, max_rows: usize) -> Self {
+        let min_rows = min_rows.max(1);
         LayoutMode::AutoGrow {
             rows: min_rows,
             min_rows,
-            max_rows,
+            max_rows: max_rows.max(min_rows),
         }
     }
 
@@ -216,7 +217,19 @@ impl LayoutMode {
         matches!(self, LayoutMode::AutoGrow { .. })
     }
 
-    pub(super) fn set_rows(&mut self, new_rows: usize) {
+    /// An explicit textarea row limit may change the cap but cannot put it
+    /// below the configured minimum. Rewrapping only updates the visible rows.
+    pub(super) fn set_row_limit(&mut self, limit: usize) {
+        if let LayoutMode::AutoGrow {
+            min_rows, max_rows, ..
+        } = self
+        {
+            *max_rows = limit.max(*min_rows);
+        }
+        self.set_rows(limit);
+    }
+
+    fn set_rows(&mut self, new_rows: usize) {
         match self {
             LayoutMode::PlainText { rows, .. } => {
                 *rows = new_rows;
@@ -247,7 +260,7 @@ impl LayoutMode {
         self.set_rows(wrapped_lines);
     }
 
-    /// At least 1 row be return.
+    /// Current row count, including the insertion line of an empty field.
     pub(super) fn rows(&self) -> usize {
         match self {
             LayoutMode::PlainText { rows, .. } => *rows,
@@ -257,8 +270,7 @@ impl LayoutMode {
         .max(1)
     }
 
-    /// At least 1 row be return.
-    #[allow(unused)]
+    /// Configured height floor, independent of the last wrap width.
     pub(super) fn min_rows(&self) -> usize {
         match self {
             LayoutMode::AutoGrow { min_rows, .. } => *min_rows,
@@ -267,7 +279,6 @@ impl LayoutMode {
         .max(1)
     }
 
-    #[allow(unused)]
     pub(super) fn max_rows(&self) -> usize {
         match self {
             LayoutMode::AutoGrow { max_rows, .. } => *max_rows,
@@ -506,6 +517,19 @@ mod tests {
     }
 
     #[test]
+    fn auto_grow_limits_always_describe_at_least_one_renderable_row() {
+        for (minimum, maximum, floor) in [(0, 0, 1), (4, 1, 4)] {
+            let mut mode = LayoutMode::auto_grow(minimum, maximum);
+            assert_eq!(mode.min_rows(), floor);
+            assert_eq!(mode.max_rows(), floor);
+            for wrapped in [0, 1, 8] {
+                mode.set_rows(wrapped);
+                assert_eq!(mode.rows(), floor);
+            }
+        }
+    }
+
+    #[test]
     fn test_auto_grow() {
         let mut mode = LayoutMode::auto_grow(2, 5);
         assert_eq!(mode.line_number(), false);
@@ -521,5 +545,14 @@ mod tests {
 
         mode.set_rows(10);
         assert_eq!(mode.rows(), 5);
+
+        mode.set_row_limit(0);
+        assert_eq!(mode.max_rows(), 2);
+        mode.set_rows(8);
+        assert_eq!(mode.rows(), 2);
+        mode.set_row_limit(6);
+        mode.set_rows(3);
+        assert_eq!(mode.rows(), 3);
+        assert_eq!(mode.max_rows(), 6);
     }
 }

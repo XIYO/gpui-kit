@@ -2,9 +2,9 @@
 //!
 //! The layout tree, the persisted schema, the drag geometry, the active-panel
 //! state machine and the container entities all live in
-//! [`gpui_base::dock`]. This module is the skin over them: it re-exports the
-//! types a consumer needs, adds the presentation half of the panel traits
-//! (see [`panel`]), and implements base's two renderer traits.
+//! [`gpui_base::dock`]. This module re-exports the shared dock types,
+//! supplies the presentation traits [`Panel`] and [`PanelView`], and
+//! implements both Base renderer traits.
 //!
 //! ```ignore
 //! let area = cx.new(|cx| {

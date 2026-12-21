@@ -7,9 +7,8 @@
 //!
 //! Items carry a GPUI [`Action`], dispatched via [`Window::dispatch_action`]
 //! when selected — the same mechanism the application menu bar and key bindings
-//! use. A [`NativeMenu`] can therefore be built directly from GPUI
-//! [`gpui::MenuItem`]s (see [`NativeMenu::from_menu_items`] /
-//! [`From<gpui::Menu>`]).
+//! use. Convert an existing [`gpui::Menu`] with `NativeMenu::from(menu)`
+//! to reuse its actions, separators and submenus.
 //!
 //! ```ignore
 //! use gpui_kit::component::native_menu::NativeMenu;
@@ -110,14 +109,12 @@ impl NativeMenu {
     /// and every other path through the application [`gpui::AssetSource`].
     /// Icons created with [`Icon::data`] use their SVG bytes directly, without an asset lookup.
     /// [`crate::IconName`] resolves as an asset and works across all backends.
-    /// - **macOS**: loaded into an `NSImage` as a template image, so it tints with the item
-    /// text and assigned to the item ([`NSMenuItem::image`]).
-    /// - **Windows**: loaded into an `HBITMAP` and set as the item's
-    /// content bitmap (`MENUITEMINFOW::hbmpItem`), shown beside the label. SVG files are
-    /// rasterized, with `resvg`; other formats (PNG, JPEG, BMP, ...) are decoded by GDI+.
-    /// **Other platforms** (fallback): rendered as the menu item's [`crate::Icon`].
+    /// - On **macOS**, the menu item uses an `NSImage` template that takes the text color.
+    /// - On **Windows**, `MENUITEMINFOW::hbmpItem` places an `HBITMAP` beside the label.
+    ///   SVG files use `resvg`. GDI+ decodes other formats such as PNG, JPEG and BMP.
+    /// - Other platforms draw the menu item's [`crate::Icon`].
     ///
-    /// Note: this is the menu item's *content* icon, not its state/check-mark indicator.
+    /// Checked items keep their separate state indicator.
     pub fn menu_with_icon(
         self,
         label: impl Into<SharedString>,

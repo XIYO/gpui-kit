@@ -624,6 +624,21 @@ ColorPicker:
     zh-TW: 透明度
     it: Alfa
 Dialog:
+  close:
+    en: Close
+    ar: "إغلاق"
+    da: "Luk"
+    es: "Cerrar"
+    fr: "Fermer"
+    ja: "閉じる"
+    ko: "닫기"
+    pt-BR: "Fechar"
+    ru: "Закрыть"
+    uk: "Закрити"
+    zh-CN: 关闭
+    zh-HK: 關閉
+    zh-TW: 關閉
+    it: Chiudi
   ok:
     en: OK
     ar: "موافق"
@@ -773,9 +788,23 @@ Input:
     zh-CN: 全部替换
     zh-HK: 全部替換
     zh-TW: 全部取代
+  Match Case:
+    en: Match case
+    ar: "مطابقة حالة الأحرف"
+    da: "Forskel på store og små bogstaver"
+    es: "Distinguir mayúsculas y minúsculas"
+    fr: "Respecter la casse"
+    ja: "大文字と小文字を区別"
+    ko: "대소문자 구분"
+    pt-BR: "Diferenciar maiúsculas de minúsculas"
+    ru: "Учитывать регистр"
+    uk: "Враховувати регістр"
+    zh-CN: 区分大小写
+    zh-HK: 區分大小寫
+    zh-TW: 區分大小寫
   Whole Word:
-    en: Whole Word
-    ko: "단어 단위로 일치"
+    en: Whole words
+    ko: "단어 단위로 찾기"
     pt-BR: "Palavra inteira"
     zh-CN: 全字匹配
     zh-HK: 全字匹配

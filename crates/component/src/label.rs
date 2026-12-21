@@ -122,7 +122,7 @@ impl Label {
         self
     }
 
-    /// Set for matching text to highlight in the label.
+    /// Highlight matches using the same theme color as searchable lists.
     pub fn highlights(mut self, text: impl Into<HighlightsMatch>) -> Self {
         self.highlights_text = Some(text.into());
         self
@@ -214,7 +214,7 @@ impl Label {
             highlights.push((
                 range.clone(),
                 HighlightStyle {
-                    color: Some(cx.theme().blue),
+                    color: Some(cx.theme().list_highlight_foreground),
                     ..Default::default()
                 },
             ));
@@ -340,6 +340,21 @@ fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn label_respects_the_search_match_color(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        cx.update(|cx| {
+            let color = gpui::hsla(0.86, 0.43, 0.27, 1.);
+            crate::Theme::global_mut(cx).list_highlight_foreground = color;
+            let label = Label::new("First match and MATCH").highlights("match");
+            let highlights = label.measure_highlights(&label.full_text(), cx).unwrap();
+            assert_eq!(highlights.len(), 2);
+            for (_, style) in highlights {
+                assert_eq!(style.color, Some(color));
+            }
+        });
+    }
 
     #[test]
     fn match_ranges_find_every_case_insensitive_occurrence() {

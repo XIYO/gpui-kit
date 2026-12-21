@@ -72,7 +72,7 @@ impl WindowBorder {
 
     /// Set the shadow size for typical Linux client-side decorations.
     ///
-    /// Default: [`SHADOW_SIZE`]
+    /// Defaults to 20 pixels on Linux and zero on other platforms.
     pub fn shadow_size(mut self, size: impl Into<Pixels>) -> Self {
         self.shadow_size = size.into();
         self
@@ -80,7 +80,7 @@ impl WindowBorder {
 
     /// Set the resize hit band half-width around the visible inner frame edge.
     ///
-    /// Default: [`RESIZE_HIT_SIZE`]
+    /// Defaults to 4 pixels on each side of the frame edge.
     pub fn resize_hit_size(mut self, size: impl Into<Pixels>) -> Self {
         self.resize_hit_size = size.into();
         self

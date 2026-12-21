@@ -3,8 +3,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, DefiniteLength, Edges, ElementId, Entity, Global, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Rems, RenderOnce, Role,
-    SharedString, StyleRefinement, Styled, TextAlign, TouchPhase, Window, div, px, relative,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rems,
+    RenderOnce, Role, SharedString, StyleRefinement, Styled, TextAlign, TouchPhase, Window, div,
+    px, relative,
 };
 
 use crate::button::{Button, ButtonRounded, ButtonVariants as _};
@@ -223,6 +224,7 @@ pub(crate) fn input_style(disabled: bool, cx: &App) -> (Hsla, Hsla) {
 #[derive(IntoElement)]
 pub struct Input {
     gutter_style: GutterStyle,
+    textarea_padding: Option<Edges<Pixels>>,
     token_renderer: Option<gpui_base::input::InlineTokenRenderer>,
     token_click_listener: Option<gpui_base::input::InlineTokenClickListener>,
     token_hover_listener: Option<gpui_base::input::InlineTokenHoverListener>,
@@ -342,6 +344,7 @@ impl Input {
     fn with_state(state: TextInputState) -> Self {
         Self {
             gutter_style: GutterStyle::default(),
+            textarea_padding: None,
             id: None,
             state,
             size: Size::default(),
@@ -373,6 +376,11 @@ impl Input {
 
     pub(crate) fn gutter_style(mut self, style: GutterStyle) -> Self {
         self.gutter_style = style;
+        self
+    }
+
+    pub(super) fn textarea_padding(mut self, padding: Edges<Pixels>) -> Self {
+        self.textarea_padding = Some(padding);
         self
     }
 
@@ -739,7 +747,9 @@ impl RenderOnce for Input {
         );
         let presentation = state.presentation(cx);
         state.set_editor_paddings(
-            if presentation.is_multi_line() {
+            if let Some(padding) = self.textarea_padding {
+                padding
+            } else if presentation.is_multi_line() {
                 let gutter_padding = if presentation.is_code_editor() {
                     self.size.input_px().min(px(6.))
                 } else {

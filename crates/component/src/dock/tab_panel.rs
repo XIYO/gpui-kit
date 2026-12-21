@@ -3365,7 +3365,7 @@ mod tests {
             let wide_id = wide.panel_id(cx);
             let layout = DockLayout::tabs()
                 .panel_view(panel_handle(first.clone()), cx)
-                .panel_view(panel_handle(second.clone()), cx)
+                .panel_view(panel_handle(second), cx)
                 .panel_view(wide, cx);
             area.update(cx, |area, cx| {
                 area.set_center(layout, window, cx);

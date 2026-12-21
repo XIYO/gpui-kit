@@ -14,7 +14,7 @@ use gpui_base::{ElementExt as _, LogicalStyledExt as _, TextSelectionScopeId, mo
 use rust_i18n::t;
 
 use crate::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT, WindowExt as _,
+    ActiveTheme as _, IconName, Sizable as _, StyledExt, WindowExt as _,
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{DialogContent, DialogDispatchAnchor, DialogTitle},
@@ -265,9 +265,6 @@ impl BaseDialogRoot {
             Self::Dialog(root) => Self::Dialog(root.close_on_backdrop_press(value)),
             Self::AlertDialog(root) => Self::AlertDialog(root),
         }
-    }
-    fn dismiss_below_y(self, value: Pixels) -> Self {
-        map_base_root!(self, dismiss_below_y(value))
     }
     fn accessibility_label(self, label: Option<SharedString>) -> Self {
         match label {
@@ -800,7 +797,6 @@ impl RenderOnce for Dialog {
                             .accessibility_description(self.accessible_description.clone())
                             .close_on_escape(self.props.keyboard && !closing)
                             .close_on_backdrop_press(self.props.overlay_closable && !closing)
-                            .dismiss_below_y(TITLE_BAR_HEIGHT)
                             .when(self.props.overlay && !closing, |this| {
                                 this.backdrop(
                                     div()
@@ -947,7 +943,9 @@ impl RenderOnce for Dialog {
                                                         .small()
                                                         .ghost()
                                                         .icon(IconName::Close)
-                                                        .accessibility_label("Close")
+                                                        .accessibility_label(
+                                                            t!("Dialog.close").into_owned(),
+                                                        )
                                                 })
                                         }))
                                         .when(closing, |surface| {
@@ -2075,6 +2073,37 @@ pub(crate) mod tests {
             cx.debug_bounds("panel-focused").is_some(),
             "a frame is drawn with the recovered focus"
         );
+    }
+
+    /// A reused field can outlive the dialog that rendered it. With reduced
+    /// motion the trigger should receive focus without a clock tick.
+    #[gpui::test]
+    fn reduced_motion_confirmation_restores_focus_from_a_retained_field(cx: &mut TestAppContext) {
+        let cx = window(cx, size(px(900.), px(640.)));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let (trigger, field) = cx.update(|_, cx| (cx.focus_handle(), cx.focus_handle()));
+        let trigger_view = trigger.clone();
+        open(cx, move |dialog, _, _| {
+            dialog.child(
+                Button::new("source")
+                    .label("Rename")
+                    .track_focus(&trigger_view),
+            )
+        });
+        cx.update(|w, cx| trigger.focus(w, cx));
+        frame(cx);
+        let retained = field.clone();
+        open(cx, move |dialog, _, _| {
+            dialog.child(div().track_focus(&retained).child("Name"))
+        });
+        cx.update(|w, cx| field.focus(w, cx));
+        frame(cx);
+        cx.update(|w, cx| {
+            assert!(field.is_focused(w));
+            Dialog::defer_close_dialog(w, cx);
+        });
+        frame(cx);
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
     }
 
     /// Confirming a dialog stacked on another gives the focus back to the

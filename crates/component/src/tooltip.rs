@@ -304,7 +304,7 @@ impl ComponentTooltip {
     }
 }
 
-// ── Internal managed tooltip trait ──────────────────────────────────────────
+// ── Trigger lifetime ────────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct TooltipLifetime {
@@ -321,9 +321,21 @@ struct TooltipTrigger {
     bounds: Bounds<Pixels>,
 }
 
-pub(crate) trait ManagedTooltipExt:
-    StatefulInteractiveElement + crate::ElementExt + Sized
-{
+/// Give an application-owned element the same tooltip lifecycle as a Kit control.
+///
+/// Attach one tooltip to an element with a stable ID. Kit coordinates the
+/// delay, placement, transition to nearby triggers, and dismissal on press
+/// or removal. Use a component's own tooltip setter when it provides one.
+///
+/// ```
+/// use gpui_kit::{div, prelude::*, component::tooltip::{ManagedTooltipExt, Tooltip}};
+///
+/// let trigger = div().id("connection").managed_tooltip(|window, cx| {
+///     Tooltip::new("Connected to the local runner").build(window, cx)
+/// });
+/// ```
+pub trait ManagedTooltipExt: StatefulInteractiveElement + crate::ElementExt + Sized {
+    /// Attach a tooltip with the window’s default placement and delay.
     fn managed_tooltip(
         self,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
@@ -331,6 +343,7 @@ pub(crate) trait ManagedTooltipExt:
         self.managed_tooltip_with(None, None, build_tooltip)
     }
 
+    /// Prefer the given placement when the tooltip fits there.
     fn managed_tooltip_at(
         self,
         placement: Placement,
@@ -339,6 +352,7 @@ pub(crate) trait ManagedTooltipExt:
         self.managed_tooltip_with(Some(placement), None, build_tooltip)
     }
 
+    /// Attach a tooltip, using window defaults for each omitted option.
     fn managed_tooltip_with(
         self,
         preferred_placement: Option<Placement>,

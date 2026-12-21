@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString, StyleRefinement, Styled,
-    Window, prelude::FluentBuilder as _,
+    App, DefiniteLength, Edges, Entity, IntoElement, Pixels, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, prelude::FluentBuilder as _,
 };
 
 use super::{Input, TextareaState};
@@ -19,6 +19,7 @@ pub struct Textarea {
     style: StyleRefinement,
     size: Size,
     height: Option<DefiniteLength>,
+    content_padding: Option<Edges<Pixels>>,
     appearance: bool,
     bordered: bool,
     disabled: bool,
@@ -73,6 +74,7 @@ impl Textarea {
             style: StyleRefinement::default(),
             size: Size::default(),
             height: None,
+            content_padding: None,
             appearance: true,
             bordered: true,
             disabled: false,
@@ -96,6 +98,15 @@ impl Textarea {
 
     pub fn appearance(mut self, appearance: bool) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    /// Set the insets between the frame and the text, including during
+    /// measurement and hit testing. Defaults to the current size's insets.
+    /// Use zero insets when the parent already provides the text padding.
+    /// This does not change the outer layout or the caret's wrap allowance.
+    pub fn content_padding(mut self, padding: Edges<Pixels>) -> Self {
+        self.content_padding = Some(padding);
         self
     }
 
@@ -203,6 +214,9 @@ impl Textarea {
             .tab_index(self.tab_index)
             .role(self.role)
             .with_size(self.size)
+            .when_some(self.content_padding, |input, edges| {
+                input.textarea_padding(edges)
+            })
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.accessibility_id, |this, id| this.accessibility_id(id))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
@@ -225,6 +239,61 @@ impl RenderOnce for Textarea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn content_insets_follow_the_field_across_readonly_and_editing(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, ParentElement as _, Render, div, prelude::*, px};
+
+        struct Probe {
+            state: Entity<TextareaState>,
+            padding: Option<Edges<Pixels>>,
+            readonly: bool,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(224.)).child(
+                    Textarea::new(&self.state)
+                        .small()
+                        .appearance(false)
+                        .readonly(self.readonly)
+                        .when_some(self.padding, |input, padding| {
+                            input.content_padding(padding)
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|w, cx| Probe {
+            state: cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 12)
+                    .soft_wrap(true)
+                    .default_value("가나다 word ".repeat(8))
+            }),
+            padding: None,
+            readonly: false,
+        });
+        let mut measure = |padding, readonly| {
+            view.update(cx, |v, cx| {
+                v.padding = padding;
+                v.readonly = readonly;
+                cx.notify();
+            });
+            cx.update(|w, cx| crate::test_redraw(w, cx));
+            view.read_with(cx, |v, cx| {
+                let state = v.state.read(cx);
+                let bounds = state.text_bounds().unwrap();
+                assert!(state.hit_test(bounds.center()).is_some());
+                (bounds, state.display_map().wrap_row_count())
+            })
+        };
+        let default = measure(None, false);
+        let flush = measure(Some(Edges::default()), true);
+        assert_eq!(flush.0.left() + Size::Small.input_px(), default.0.left());
+        assert_eq!(flush.0.right() - Size::Small.input_px(), default.0.right());
+        assert_eq!(flush, measure(Some(Edges::default()), false));
+        assert_eq!(default, measure(None, true));
+    }
 
     #[gpui::test]
     fn test_on_paste_builder(cx: &mut gpui::TestAppContext) {

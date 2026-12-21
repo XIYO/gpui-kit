@@ -15,7 +15,7 @@ pub trait ChildElement: Sizable + IntoElement {
     fn with_ix(mut self, ix: usize) -> Self;
 }
 
-/// A type-erased element that can accept a [`AnyChildElementOptions`] before being rendered.
+/// A type-erased [`ChildElement`]. Supply its index and size with [`Self::into_any`].
 pub struct AnyChildElement(Box<dyn FnOnce(ChildElementOptions) -> AnyElement>);
 
 impl AnyChildElement {

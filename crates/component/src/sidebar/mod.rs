@@ -241,6 +241,7 @@ pub struct Sidebar<E: SidebarItem + 'static> {
     id: ElementId,
     style: StyleRefinement,
     content: Vec<E>,
+    reveal_item: Option<usize>,
     /// header view
     header: Option<AnyElement>,
     /// footer view
@@ -258,6 +259,7 @@ impl<E: SidebarItem> Sidebar<E> {
             id: id.into(),
             style: StyleRefinement::default(),
             content: vec![],
+            reveal_item: None,
             header: None,
             footer: None,
             side: Side::Left,
@@ -287,6 +289,16 @@ impl<E: SidebarItem> Sidebar<E> {
     /// Set the sidebar to be collapsed
     pub fn collapsed(mut self, collapsed: bool) -> Self {
         self.collapsed = collapsed;
+        self
+    }
+
+    /// Keep a programmatically selected child in view, for example when
+    /// navigating from a search field. The zero-based index is a direct
+    /// child (a group or menu). In a tall group, the menu also reveals its
+    /// active row, without taking focus. The same selection on later frames
+    /// leaves manual scrolling alone. Out-of-range indices are ignored.
+    pub fn reveal_item(mut self, index: usize) -> Self {
+        self.reveal_item = Some(index);
         self
     }
 
@@ -432,6 +444,12 @@ impl<E: SidebarItem> RenderOnce for Sidebar<E> {
             .read(cx)
             .clone();
         keyboard.begin_frame(content_len);
+        let requested = self.reveal_item.filter(|&ix| ix < content_len);
+        if keyboard.reveal_item.replace(requested) != requested
+            && let Some(ix) = requested
+        {
+            list_state.scroll_to_reveal_item(ix);
+        }
 
         // Determine effective expanded width from user's custom style or default.
         // Non-pixel widths still render correctly, but cannot use pixel width transitions.
@@ -812,6 +830,89 @@ mod tests {
         assert!(!state.render_child);
         assert_eq!(state.from_width, px(0.));
         assert_eq!(state.target_width, px(0.));
+    }
+
+    #[gpui::test]
+    fn an_external_selection_reveals_a_group_outside_the_viewport(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, size};
+
+        struct Pages(usize);
+        impl Render for Pages {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Sidebar::new("pages")
+                    .collapsible(false)
+                    .reveal_item(self.0)
+                    .children((0..12).map(|ix| {
+                        let title = SharedString::from(format!("page-{ix}"));
+                        SidebarGroup::new(format!("Group {ix}")).child(
+                            SidebarMenu::new().child(SidebarMenuItem::new(title.clone()).id(title)),
+                        )
+                    }))
+            }
+        }
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|_, _| Pages(0));
+        cx.simulate_resize(size(px(340.), px(196.)));
+        for (ix, label) in [(0, "page-0"), (11, "page-11"), (0, "page-0")] {
+            host.update(cx, |v, cx| {
+                v.0 = ix;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds(label).expect("selected page is drawn");
+            assert!(row.top() >= px(0.) && row.bottom() <= px(196.), "{row:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn revealing_a_tall_group_follows_its_active_row_without_moving_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, Render, size};
+
+        struct Pages {
+            page: usize,
+            search: gpui::FocusHandle,
+        }
+
+        impl Render for Pages {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Sidebar::new("tall-settings")
+                    .collapsible(false)
+                    .header(div().track_focus(&self.search).h(px(36.)).child("Search"))
+                    .reveal_item(0)
+                    .child(
+                        SidebarGroup::new("Workspace").child(SidebarMenu::new().children(
+                            (0..10).map(|ix| {
+                                let title = SharedString::from(format!("section-{ix}"));
+                                SidebarMenuItem::new(title.clone())
+                                    .id(title)
+                                    .active(ix == self.page)
+                            }),
+                        )),
+                    )
+            }
+        }
+        cx.update(crate::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let search = cx.focus_handle();
+            window.focus(&search, cx);
+            Pages { page: 0, search }
+        });
+        cx.simulate_resize(size(px(300.), px(200.)));
+        for (ix, label) in [(0, "section-0"), (9, "section-9"), (0, "section-0")] {
+            host.update(cx, |v, cx| {
+                v.page = ix;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds(label).expect("active menu row");
+            assert!(
+                row.top() >= px(36.) && row.bottom() <= px(200.),
+                "{label}: {row:?}"
+            );
+            cx.update(|w, cx| assert!(host.read(cx).search.is_focused(w)));
+        }
     }
 
     /// The toggle is icon-only, so its state has to reach assistive

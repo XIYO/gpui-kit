@@ -369,6 +369,19 @@ impl AnyInputState {
         }
     }
 
+    /// Whether the input method has marked, uncommitted text in this field.
+    ///
+    /// Use with [`crate::WindowExt::focused_input`] before handling shortcuts
+    /// that would remove the focused field. OTP fields accept committed digits.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        match self {
+            Self::Input(state) => state.read(cx).is_composing(),
+            Self::Textarea(state) => state.read(cx).is_composing(),
+            Self::Editor(state) => state.read(cx).is_composing(),
+            Self::Otp(_) => false,
+        }
+    }
+
     /// Returns the focus handle of the input.
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
@@ -429,4 +442,41 @@ pub(super) fn sync_focused_input_registry(
         }
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, EntityInputHandler as _};
+
+    #[gpui::test]
+    fn any_input_reports_composition_until_the_marked_range_is_committed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            macro_rules! check {
+                ($state:ty) => {{
+                    let field = cx.new(|cx| <$state>::new(window, cx));
+                    let input = AnyInputState::from(field.clone());
+                    assert!(!input.is_composing(cx));
+                    field.update(cx, |state, cx| {
+                        state.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
+                    });
+                    assert!(input.is_composing(cx));
+                    field.update(cx, |state, cx| {
+                        state.replace_text_in_range(None, "한", window, cx);
+                    });
+                    assert!(!input.is_composing(cx));
+                    assert_eq!(input.value(cx), "한");
+                }};
+            }
+            check!(InputState);
+            check!(TextareaState);
+            check!(EditorState);
+            let otp = cx.new(|cx| OtpState::new(6, window, cx));
+            assert!(!AnyInputState::from(otp).is_composing(cx));
+        });
+    }
 }

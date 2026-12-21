@@ -13,7 +13,7 @@ use crate::{
 
 /// User avatar element.
 ///
-/// We can use [`Sizable`] trait to set the size of the avatar (see also: [`avatar_size`] about the size in pixels).
+/// Use [`Sizable::with_size`] to set the avatar size.
 #[derive(IntoElement)]
 pub struct Avatar {
     base: BaseAvatar,

@@ -258,14 +258,14 @@ impl Settings {
     ) -> impl IntoElement {
         let search_input = state.read(cx).search_input.clone();
         let sections = self.sidebar_sections(filter);
+        let selected_section = sections
+            .iter()
+            .position(|(_, pages)| pages.contains(&selected_index.page_ix));
         // The state hands out the page list's focus handle when there is no
         // search field, so it keeps the menus' handles.
         let menu_focus_handles = state.update(cx, |state, cx| {
             state.searchable = self.searchable;
-            state.selected_menu = sections
-                .iter()
-                .position(|(_, pages)| pages.contains(&selected_index.page_ix))
-                .unwrap_or_default();
+            state.selected_menu = selected_section.unwrap_or_default();
             while state.menu_focus_handles.len() < sections.len() {
                 state.menu_focus_handles.push(cx.focus_handle());
             }
@@ -334,6 +334,7 @@ impl Settings {
         };
 
         Sidebar::new("settings-sidebar")
+            .when_some(selected_section, |sidebar, ix| sidebar.reveal_item(ix))
             .w(relative(1.))
             .border_0()
             .refine_style(&self.sidebar_style)
@@ -584,6 +585,21 @@ impl SettingsState {
                 .placeholder(t!("Settings.search_placeholder"))
                 .default_value("")
         });
+        Self::from_input(selected_index, search_input, cx)
+    }
+
+    /// Share the search field with a toolbar or a custom settings sidebar.
+    /// Input events, selection, IME composition and programmatic queries all
+    /// use this one field. An existing query is preserved.
+    pub fn with_search_input(search_input: Entity<InputState>, cx: &mut Context<Self>) -> Self {
+        Self::from_input(SelectIndex::default(), search_input, cx)
+    }
+
+    fn from_input(
+        selected_index: SelectIndex,
+        search_input: Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _subscriptions = vec![cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

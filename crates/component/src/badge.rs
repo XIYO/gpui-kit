@@ -4,7 +4,9 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
-use crate::{ActiveTheme, Icon, Sizable, Size, StyledExt, ThemeStyled as _, black, h_flex, white};
+use crate::{
+    ActiveTheme, Icon, Sizable, Size, StyledExt, ThemeStyled as _, h_flex, readable_color_on, white,
+};
 
 #[derive(Default, Clone)]
 enum BadgeVariant {
@@ -53,13 +55,13 @@ impl Badge {
         }
     }
 
-    /// Set to use [`BadgeVariant::Dot`] to show a dot.
+    /// Show the badge as a dot.
     pub fn dot(mut self) -> Self {
         self.variant = BadgeVariant::Dot;
         self
     }
 
-    /// Set to use [`BadgeVariant::Number`] to show a count.
+    /// Set the count for the default numeric badge.
     ///
     /// If count is 0, the badge will be hidden.
     pub fn count(mut self, count: usize) -> Self {
@@ -67,13 +69,13 @@ impl Badge {
         self
     }
 
-    /// Set to use [`BadgeVariant::Icon`] to show an icon.
+    /// Show the supplied icon inside the badge.
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.variant = BadgeVariant::Icon(Box::new(icon.into()));
         self
     }
 
-    /// Set the maximum count to show (Only if [`BadgeVariant::Number`] is used).
+    /// Set the display limit for the numeric [`count`](Self::count).
     pub fn max(mut self, max: usize) -> Self {
         self.max = max;
         self
@@ -185,35 +187,10 @@ impl RenderOnce for Badge {
     }
 }
 
-/// The text color with more contrast against `background` (WCAG relative
-/// luminance).
-///
-/// A badge can be filled with any theme or custom color, and white content on a
-/// light fill -- the dark theme's red, or yellow and green in either theme -- is
-/// hard to read. The content is drawn in whichever of black and white contrasts
-/// more, the rule text marks use.
-fn readable_color_on(background: Hsla) -> Hsla {
-    fn channel(value: f32) -> f32 {
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let rgb = background.to_rgb();
-    let luminance = 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
-    // Contrast with black is (L + 0.05) / 0.05 and with white 1.05 / (L + 0.05);
-    // they are equal where (L + 0.05)^2 = 0.0525.
-    if (luminance + 0.05) * (luminance + 0.05) > 0.0525 {
-        black()
-    } else {
-        white()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::black;
     use gpui::TestAppContext;
 
     /// WCAG 2.1 relative luminance.

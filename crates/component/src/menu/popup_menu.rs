@@ -17,7 +17,7 @@ use gpui::{
 use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const CONTEXT: &str = "PopupMenu";
@@ -365,13 +365,19 @@ pub struct PopupMenu {
     bounds: Bounds<Pixels>,
     size: Size,
     check_side: Side,
+    align_icons_to_first_line: bool,
     /// Indexes of the items added as options that can be checked, so an
     /// unchecked one reports its state rather than reading as a command.
     checkable: HashSet<usize>,
+    toggles: HashMap<usize, Box<dyn Fn(&App) -> bool>>,
 
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
     scrollable: bool,
+    /// Whether a scrollable menu opens scrolled to its checked item, as a
+    /// picker opens on its current value. A context menu holds commands, where
+    /// a check shows a toggle's state, so it opens on its first item instead.
+    opens_on_checked_item: bool,
     /// Frames left to scroll the checked item into view on open. Zero once
     /// done, so the user's scrolling is not overridden afterwards.
     scroll_to_checked_frames: u8,
@@ -421,9 +427,12 @@ impl PopupMenu {
             max_width: None,
             max_height: None,
             check_side: Side::Left,
+            align_icons_to_first_line: false,
             checkable: HashSet::new(),
+            toggles: HashMap::new(),
             bounds: Bounds::default(),
             scrollable: false,
+            opens_on_checked_item: true,
             scroll_to_checked_frames: SCROLL_TO_CHECKED_FRAMES,
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
@@ -547,6 +556,14 @@ impl PopupMenu {
         self
     }
 
+    /// Align icons and checkmarks with the first line of custom menu items.
+    /// Useful for an item whose title has several lines of details below it.
+    /// By default the icon is centered over the full item height.
+    pub fn align_icons_to_first_line(mut self, align: bool) -> Self {
+        self.align_icons_to_first_line = align;
+        self
+    }
+
     /// Set the menu to show external link icon, default is true.
     pub fn external_link_icon(mut self, visible: bool) -> Self {
         self.external_link_icon = visible;
@@ -651,6 +668,19 @@ impl PopupMenu {
     ) -> Self {
         self.add_menu_item(label, Some(icon.into()), action, disabled, false);
         self
+    }
+
+    /// Add a toggle that stays open and reads its current state on each render.
+    pub fn menu_toggle(
+        mut self,
+        label: impl Into<SharedString>,
+        checked: impl Fn(&App) -> bool + 'static,
+        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let index = self.menu_items.len();
+        self.checkable.insert(index);
+        self.toggles.insert(index, Box::new(checked));
+        self.item(PopupMenuItem::new(label).on_click(toggle))
     }
 
     /// Add Menu Item with check icon
@@ -857,6 +887,7 @@ impl PopupMenu {
         menu.menu_items.clear();
         menu.selected_index = None;
         menu.checkable.clear();
+        menu.toggles.clear();
         // The measurements went with the items: let a checked item in the new
         // content be scrolled to, even if the old content spent the frames.
         menu.scroll_to_checked_frames = SCROLL_TO_CHECKED_FRAMES;
@@ -988,7 +1019,11 @@ impl PopupMenu {
                             self.dispatch_confirm_action(action, window, cx);
                         }
 
-                        self.dismiss(&Cancel, window, cx)
+                        if self.toggles.contains_key(&index) {
+                            cx.notify();
+                        } else {
+                            self.dismiss(&Cancel, window, cx);
+                        }
                     }
                     Some(PopupMenuItem::ElementItem {
                         handler, action, ..
@@ -1040,8 +1075,16 @@ impl PopupMenu {
         }
     }
 
+    /// Set whether a scrollable menu opens on its checked item (the default)
+    /// or on its first item. Menus of commands, such as a context menu, pass
+    /// `false`: their checks show toggles rather than a current value.
+    pub(crate) fn set_opens_on_checked_item(&mut self, opens_on_checked_item: bool) {
+        self.opens_on_checked_item = opens_on_checked_item;
+    }
+
     /// Scroll a scrollable menu once, as it opens, so its checked item is the
     /// first one in view, the way a native picker opens on its current value.
+    /// A menu that does not open on its checked item is left at the top.
     ///
     /// `ScrollHandle::scroll_to_top_of_item` is not used: it measures the item
     /// against the container bounds recorded on the previous frame, which a
@@ -1052,7 +1095,7 @@ impl PopupMenu {
     /// are measured on the first prepaint, so until then this asks for another
     /// frame, up to `SCROLL_TO_CHECKED_FRAMES` times.
     fn scroll_to_checked_item(&mut self, cx: &mut Context<Self>) {
-        if !self.scrollable || self.scroll_to_checked_frames == 0 {
+        if !self.scrollable || !self.opens_on_checked_item || self.scroll_to_checked_frames == 0 {
             return;
         }
 
@@ -1461,6 +1504,17 @@ impl PopupMenu {
                 action,
                 ..
             } => {
+                let align_icon = |icon: AnyElement| {
+                    if self.align_icons_to_first_line {
+                        h_flex()
+                            .flex_none()
+                            .h(item_height)
+                            .child(icon)
+                            .into_any_element()
+                    } else {
+                        icon
+                    }
+                };
                 // The custom element is the item content; the row around it is
                 // still a menu item, so it shows its action shortcut like one.
                 let action = action.as_ref().map(|action| action.boxed_clone());
@@ -1476,17 +1530,23 @@ impl PopupMenu {
                         .flex_row_dir(cx)
                         .flex_1()
                         .min_h(item_height)
-                        .items_center()
+                        .when(self.align_icons_to_first_line, |row| row.items_start())
                         .gap_x_1()
-                        .children(Self::render_icon(
-                            has_left_icon,
-                            is_left_check,
-                            icon.clone(),
-                            window,
-                            cx,
-                        ))
+                        .children(
+                            Self::render_icon(
+                                has_left_icon,
+                                is_left_check,
+                                icon.clone(),
+                                window,
+                                cx,
+                            )
+                            .map(|icon| align_icon(icon.into_any_element())),
+                        )
                         .child((render)(window, cx))
-                        .children(right_check_icon.map(|icon| icon.ms(rems(0.75), cx))),
+                        .children(
+                            right_check_icon
+                                .map(|icon| align_icon(icon.ms(rems(0.75), cx).into_any_element())),
+                        ),
                 )
                 .children(key)
             }
@@ -1735,6 +1795,11 @@ impl Render for PopupMenu {
             }
         }
 
+        for (&index, read) in &self.toggles {
+            if let Some(PopupMenuItem::Item { checked, .. }) = self.menu_items.get_mut(index) {
+                *checked = read(cx);
+            }
+        }
         self.scroll_to_checked_item(cx);
 
         let view = cx.entity();
@@ -1753,10 +1818,11 @@ impl Render for PopupMenu {
             window_half_height.min(rems(28.125).to_pixels(window.rem_size()))
         });
 
-        let has_left_icon = self
-            .menu_items
-            .iter()
-            .any(|item| item.has_left_icon(self.check_side));
+        let has_left_icon = (self.check_side.is_left() && !self.toggles.is_empty())
+            || self
+                .menu_items
+                .iter()
+                .any(|item| item.has_left_icon(self.check_side));
 
         let options = RenderOptions {
             has_left_icon,

@@ -3,7 +3,7 @@ use crate::{
     StyledExt,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{ContextMenuExt, PopupMenu},
+    menu::{ContextMenuExt, KeyboardTrigger, PopupMenu, ShowContextMenu, open_from_keyboard},
     sidebar::SidebarItem,
     styled::ThemeStyled as _,
     tooltip::{ManagedTooltipExt as _, Tooltip},
@@ -25,7 +25,11 @@ use std::{
 
 type ItemClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+type ItemSlot = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type ItemMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
 struct MenuFocus {
+    hovered: Option<ElementId>,
     handle: FocusHandle,
     item: Option<ElementId>,
     revealed_item: RefCell<Option<ElementId>>,
@@ -41,6 +45,7 @@ struct MenuRow {
     submenu: Option<Entity<bool>>,
     on_open_change: Option<OpenChange>,
     bounds: Cell<Bounds<Pixels>>,
+    menu: RefCell<Option<KeyboardTrigger>>,
     click_to_open: bool,
     click_to_toggle: bool,
     handler: ItemClick,
@@ -93,6 +98,7 @@ fn remember_item(focus: &Entity<MenuFocus>, id: &ElementId, cx: &mut App) {
 /// arrow keys, Home and End move through the rows of all of them.
 #[derive(Default)]
 pub(super) struct SidebarKeyboard {
+    pub(super) reveal_item: Cell<Option<usize>>,
     /// The rows of each menu as last drawn, by the sidebar item it is in and
     /// its order within that item.
     menus: RefCell<BTreeMap<(usize, usize), (Entity<MenuFocus>, Rc<[Rc<MenuRow>]>)>>,
@@ -296,6 +302,7 @@ pub struct SidebarMenu {
     style: StyleRefinement,
     collapsed: bool,
     items: Vec<SidebarMenuItem>,
+    accessibility_label: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
 }
 
@@ -307,13 +314,20 @@ impl SidebarMenu {
             items: Vec::new(),
             collapsed: false,
             focus_handle: None,
+            accessibility_label: None,
         }
     }
 
     /// Take the keyboard focus with the given handle, so its owner can focus
     /// the menu. Without one, the menu keeps its own.
-    pub(crate) fn track_focus(mut self, handle: &FocusHandle) -> Self {
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
         self.focus_handle = Some(handle.clone());
+        self
+    }
+
+    /// Name this navigation tree for assistive technology.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -360,6 +374,7 @@ impl SidebarItem for SidebarMenu {
             ElementId::NamedChild(id.clone().into(), "keyboard-focus".into()),
             cx,
             |_, cx| MenuFocus {
+                hovered: None,
                 handle: self
                     .focus_handle
                     .clone()
@@ -407,10 +422,24 @@ impl SidebarItem for SidebarMenu {
                 sidebar.take_tab_stop(*key, window, cx)
             });
         let handle = handle.tab_stop(tab_stop);
-        let sidebar = sidebar.map(|(sidebar, _)| sidebar);
-        if !focused {
+        // The sidebar list reveals a whole group. A group taller than the
+        // viewport must also reveal the selected row inside it, including
+        // when the user is navigating from an external search field.
+        let reveal = if focused && window.last_input_was_keyboard() {
+            current
+        } else if !focused
+            && sidebar
+                .as_ref()
+                .is_some_and(|(owner, (group, _))| owner.reveal_item.get() == Some(*group))
+        {
+            rows.iter().position(|row| row.active)
+        } else {
+            None
+        };
+        if reveal.is_none() {
             focus.read(cx).revealed_item.take();
         }
+        let sidebar = sidebar.map(|(sidebar, _)| sidebar);
         let current = current.map(|ix| (ix, rows[ix].id.clone()));
 
         let children: Vec<_> = items
@@ -419,6 +448,7 @@ impl SidebarItem for SidebarMenu {
                 item.render(
                     Some(&focus),
                     current.as_ref().filter(|_| focused).map(|(_, id)| id),
+                    reveal.map(|ix| &rows[ix].id),
                     window,
                     cx,
                 )
@@ -429,13 +459,26 @@ impl SidebarItem for SidebarMenu {
             .id(id)
             .test_support()
             .role(Role::Tree)
+            .when_some(self.accessibility_label, |menu, label| {
+                menu.aria_label(label)
+            })
             .gap_2()
             .refine_style(&self.style)
             .when(current.is_some() || focused, |this| {
                 this.track_focus(&handle)
             })
             .when_some(current, |this, (current, _)| {
-                this.on_key_down(move |event, window, cx| {
+                // Like Tree, the menu holds focus on behalf of its rows.
+                let current_menu = rows[current].menu.borrow().clone();
+                this.on_action(move |_: &ShowContextMenu, window, cx| {
+                    if !current_menu
+                        .as_ref()
+                        .is_some_and(|trigger| open_from_keyboard(trigger, window, cx))
+                    {
+                        cx.propagate();
+                    }
+                })
+                .on_key_down(move |event, window, cx| {
                     navigate_menu(
                         event,
                         &focus,
@@ -464,8 +507,10 @@ pub struct SidebarMenuItem {
     icon: Option<Icon>,
     label: SharedString,
     description: Option<SharedString>,
+    description_icon: Option<Icon>,
     accessibility_label: Option<SharedString>,
     accessibility_description: Option<SharedString>,
+    tint: Option<gpui::Hsla>,
     label_style: StyleRefinement,
     style: StyleRefinement,
     handler: ItemClick,
@@ -477,11 +522,17 @@ pub struct SidebarMenuItem {
     click_to_open: bool,
     collapsed: bool,
     click_to_toggle: bool,
+    caret_on_hover: bool,
+    inline_caret: bool,
     children: Vec<Self>,
-    suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
+    expandable: bool,
+    disclosure_label: Option<SharedString>,
+    label_content: Option<ItemSlot>,
+    tooltip: Option<SharedString>,
+    suffix: Option<ItemSlot>,
+    actions: Option<ItemSlot>,
     disabled: bool,
-    context_menu:
-        Option<Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>>,
+    context_menu: Option<ItemMenu>,
 }
 
 impl SidebarMenuItem {
@@ -492,8 +543,10 @@ impl SidebarMenuItem {
             icon: None,
             label: label.into(),
             description: None,
+            description_icon: None,
             accessibility_label: None,
             accessibility_description: None,
+            tint: None,
             label_style: StyleRefinement::default(),
             style: StyleRefinement::default(),
             handler: Rc::new(|_, _, _| {}),
@@ -505,8 +558,15 @@ impl SidebarMenuItem {
             open_request: false,
             click_to_open: false,
             click_to_toggle: false,
+            caret_on_hover: false,
+            inline_caret: false,
             children: Vec::new(),
+            expandable: false,
+            disclosure_label: None,
+            label_content: None,
+            tooltip: None,
             suffix: None,
+            actions: None,
             disabled: false,
             context_menu: None,
         }
@@ -529,6 +589,12 @@ impl SidebarMenuItem {
         self
     }
 
+    /// Tint the row background across resting, hovered and active states.
+    pub fn tint(mut self, color: gpui::Hsla) -> Self {
+        self.tint = Some(color);
+        self
+    }
+
     /// Set the style for the label
     pub fn label_style(mut self, style: StyleRefinement) -> Self {
         self.label_style = style;
@@ -546,6 +612,13 @@ impl SidebarMenuItem {
     /// Set a second line under the label, in smaller muted text.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Put an icon next to the second line. It is decorative and is only
+    /// rendered with a description, leaving the first line's width intact.
+    pub fn description_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.description_icon = Some(icon.into());
         self
     }
 
@@ -629,9 +702,71 @@ impl SidebarMenuItem {
         self
     }
 
+    /// The group every item row belongs to, so a suffix can show its tools
+    /// only while the pointer is over the row:
+    /// `.invisible().group_hover(SidebarMenuItem::HOVER_GROUP, |s| s.visible())`.
+    pub const HOVER_GROUP: &'static str = "sidebar-menu-item";
+
+    /// Show the expand caret only while the pointer is over the row or the
+    /// row has keyboard focus.
+    ///
+    /// Default is `false`.
+    pub fn caret_on_hover(mut self, caret_on_hover: bool) -> Self {
+        self.caret_on_hover = caret_on_hover;
+        self
+    }
+
+    /// Place the disclosure indicator beside the label when the whole row toggles.
+    pub fn inline_caret(mut self, inline: bool) -> Self {
+        self.inline_caret = inline;
+        self
+    }
+
     /// Add multiple child items to the submenu, keeping the ones already added.
     pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Self>>) -> Self {
         self.children.extend(children.into_iter().map(Into::into));
+        self
+    }
+
+    /// Keep a disclosure control while the parent loads children on demand.
+    /// Use with [Self::open] and [Self::on_open_change]. Providing children
+    /// always makes the item expandable.
+    pub fn expandable(mut self, expandable: bool) -> Self {
+        self.expandable = expandable;
+        self
+    }
+
+    /// Localized accessible name for this item's disclosure button.
+    pub fn disclosure_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.disclosure_label = Some(label.into());
+        self
+    }
+
+    /// Replace just the visual label, for example with an inline name editor.
+    /// The item keeps its accessible name, hierarchy, focus and disclosure.
+    pub fn label_content<E: IntoElement>(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.label_content = Some(Rc::new(move |w, cx| render(w, cx).into_any_element()));
+        self
+    }
+
+    /// Show a managed tooltip when the item is expanded horizontally.
+    /// In icon-only mode the label remains the tooltip.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Replace the suffix with contextual controls on hover or keyboard focus.
+    /// Inactive controls are absent from layout and hit testing. The row keeps
+    /// the full label width until the actions are revealed.
+    pub fn actions<E: IntoElement>(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.actions = Some(Rc::new(move |w, cx| render(w, cx).into_any_element()));
         self
     }
 
@@ -654,7 +789,7 @@ impl SidebarMenuItem {
     }
 
     fn is_submenu(&self) -> bool {
-        self.children.len() > 0
+        self.expandable || !self.children.is_empty()
     }
 
     fn collapsed_tooltip(&self) -> Option<SharedString> {
@@ -664,7 +799,9 @@ impl SidebarMenuItem {
     /// Accessible name for the submenu caret: the toggle is icon-only,
     /// so assistive tech needs the item it acts on.
     fn caret_accessibility_label(&self) -> SharedString {
-        format!("Toggle {} submenu", self.label).into()
+        self.disclosure_label
+            .clone()
+            .unwrap_or_else(|| format!("Toggle {} submenu", self.label).into())
     }
 
     /// Set the context menu for the menu item.
@@ -698,7 +835,7 @@ impl SidebarItem for SidebarMenuItem {
         cx: &mut App,
     ) -> impl IntoElement {
         self.prepare(id.into(), None, &mut Vec::new(), window, cx)
-            .render(None, None, window, cx)
+            .render(None, None, None, window, cx)
     }
 }
 
@@ -749,6 +886,7 @@ impl SidebarMenuItem {
             submenu: open_state,
             on_open_change: self.on_open_change.clone(),
             bounds: Cell::default(),
+            menu: RefCell::default(),
             click_to_open: self.click_to_open,
             click_to_toggle: self.click_to_toggle,
             handler: self.handler.clone(),
@@ -778,18 +916,28 @@ impl SidebarMenuItem {
 /// Attach a row's context menu to a container around the row instead of the
 /// row element itself, so the row keeps its own accessibility node.
 fn with_context_menu(
-    row: AnyElement,
-    context_menu: Option<
-        Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>,
-    >,
+    element: AnyElement,
+    context_menu: Option<ItemMenu>,
+    row: &MenuRow,
+    focus: Option<&Entity<MenuFocus>>,
 ) -> AnyElement {
-    match context_menu {
-        Some(context_menu) => div()
-            .context_menu(move |menu, window, cx| context_menu(menu, window, cx))
-            .child(row)
-            .into_any_element(),
-        None => row,
-    }
+    let Some(build) = context_menu else {
+        return element;
+    };
+    let focus = focus.cloned();
+    let id = row.id.clone();
+    let trigger = div()
+        .context_menu(move |menu, window, cx| {
+            // Returning from a row command must target that row, even if the
+            // right-click did not change the active document.
+            if let Some(focus) = &focus {
+                remember_item(focus, &id, cx);
+            }
+            build(menu, window, cx)
+        })
+        .child(element);
+    row.menu.replace(Some(trigger.keyboard_trigger()));
+    trigger.into_any_element()
 }
 
 impl PreparedItem {
@@ -797,6 +945,7 @@ impl PreparedItem {
         self,
         focus: Option<&Entity<MenuFocus>>,
         focused_item: Option<&ElementId>,
+        reveal_item: Option<&ElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -809,14 +958,26 @@ impl PreparedItem {
         let label_text = item.label.clone();
         let accessibility_label = item.accessibility_label.clone();
         let is_submenu = row.submenu.is_some();
+        let inline_caret = is_submenu && item.click_to_toggle && item.inline_caret;
         let is_collapsed = item.collapsed;
         let is_active = item.active;
+        let scroll_to_row = reveal_item == Some(&row.id);
         let is_hoverable = !is_active && !item.disabled;
+        let sidebar = cx.theme().sidebar;
+        let tint = item.tint.map(|color| {
+            let strength = if is_active { 0.48 } else { 0.26 };
+            sidebar.blend(color.opacity(strength))
+        });
         let is_disabled = item.disabled;
         let is_open = row.expanded;
         let is_focused = focused_item == Some(&row.id);
         let rtl = gpui_base::LayoutDirection::global(cx).is_rtl();
         let context_menu = item.context_menu.clone();
+        let actions = !is_disabled && !is_collapsed && item.actions.is_some();
+        let reveal = actions
+            && ((is_focused && window.last_input_was_keyboard())
+                || focus.is_some_and(|focus| focus.read(cx).hovered.as_ref() == Some(&row.id)));
+        let suffix = if reveal { &item.actions } else { &item.suffix };
 
         div()
             .when_some(focus.cloned(), |this, focus| {
@@ -824,11 +985,11 @@ impl PreparedItem {
                 this.on_children_prepainted(move |bounds, window, cx| {
                     if let Some(&bounds) = bounds.first() {
                         row.bounds.set(bounds);
-                        if is_focused && window.last_input_was_keyboard() {
+                        if scroll_to_row {
                             let mut revealed = focus.read(cx).revealed_item.borrow_mut();
                             if revealed.as_ref() != Some(&row.id) {
                                 *revealed = Some(row.id.clone());
-                                // Reveal a new keyboard target without snapping back after scrolling.
+                                // Leave any later manual scrolling alone.
                                 window.request_autoscroll(bounds);
                             }
                         }
@@ -843,6 +1004,29 @@ impl PreparedItem {
                     .flex_row_dir(cx)
                     .size_full()
                     .id("sidebar-item")
+                    .when_some(item.id.clone(), |this, id| {
+                        this.debug_selector(move || id.to_string())
+                    })
+                    .when_some(focus.filter(|_| actions), |this, focus| {
+                        let focus = focus.clone();
+                        let id = row.id.clone();
+                        this.on_hover(move |&over, _, cx| {
+                            focus.update(cx, |state, cx| {
+                                if over {
+                                    if state.hovered.as_ref() == Some(&id) {
+                                        return;
+                                    }
+                                    state.hovered = Some(id.clone());
+                                } else if state.hovered.as_ref() == Some(&id) {
+                                    state.hovered = None;
+                                } else {
+                                    return;
+                                }
+                                cx.notify();
+                            })
+                        })
+                    })
+                    .group(SidebarMenuItem::HOVER_GROUP)
                     .test_support()
                     .role(Role::TreeItem)
                     .aria_label(accessibility_label.unwrap_or_else(|| label_text.clone()))
@@ -862,24 +1046,23 @@ impl PreparedItem {
                     .rounded(cx.theme().radius)
                     .text_sm()
                     .refine_style(&item.style)
+                    .when_some(tint, |this, color| this.bg(color))
                     .when(is_hoverable, |this| {
                         this.hover(|this| {
+                            if let Some(color) = item.tint {
+                                return this.bg(sidebar.blend(color.opacity(0.35)));
+                            }
                             this.bg(cx.theme().sidebar_accent.opacity(0.8))
                                 .text_color(cx.theme().sidebar_accent_foreground)
                         })
                     })
-                    .when(is_active, |this| {
-                        this.font_medium()
-                            .bg(cx.theme().tokens.sidebar_accent)
+                    .when(is_active, |this| this.font_medium())
+                    .when(is_active && tint.is_none(), |this| {
+                        this.bg(cx.theme().tokens.sidebar_accent)
                             .text_color(cx.theme().sidebar_accent_foreground)
                     })
                     .when_some(item.icon.clone(), |this, icon| this.child(icon))
-                    .when(is_collapsed, |this| {
-                        this.justify_center().when(is_active, |this| {
-                            this.bg(cx.theme().tokens.sidebar_accent)
-                                .text_color(cx.theme().sidebar_accent_foreground)
-                        })
-                    })
+                    .when(is_collapsed, |this| this.justify_center())
                     .when(!is_collapsed, |this| {
                         this.map(|this| {
                             if item.description.is_some() {
@@ -897,74 +1080,143 @@ impl PreparedItem {
                                 .overflow_x_hidden()
                                 .child(
                                     v_flex()
+                                        .id("sidebar-label")
                                         .flex_1()
                                         .min_w_0()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_start(cx)
-                                                .refine_style(&item.label_style)
-                                                .child(item.label.clone()),
+                                        // The label owns its metadata tooltip. Actions and
+                                        // the disclosure button have independent hover areas.
+                                        .when_some(
+                                            item.tooltip.clone().filter(|tip| !tip.is_empty()),
+                                            |label, tip| {
+                                                label.managed_tooltip(move |window, cx| {
+                                                    Tooltip::new(tip.clone()).build(window, cx)
+                                                })
+                                            },
                                         )
+                                        .child({
+                                            let label = if let Some(render) = &item.label_content {
+                                                div().min_w_0().flex_1().child(render(window, cx))
+                                            } else {
+                                                div()
+                                                    .truncate()
+                                                    .text_start(cx)
+                                                    .refine_style(&item.label_style)
+                                                    .child(item.label.clone())
+                                            };
+                                            if inline_caret && !item.label.is_empty() {
+                                                let direction = if is_open {
+                                                    IconName::ChevronDown
+                                                } else if rtl {
+                                                    IconName::ChevronLeft
+                                                } else {
+                                                    IconName::ChevronRight
+                                                };
+                                                h_flex()
+                                                    .flex_row_dir(cx)
+                                                    .gap_1()
+                                                    .child(label.min_w_0())
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .when(item.caret_on_hover, |caret| {
+                                                                caret.invisible().group_hover(
+                                                                    SidebarMenuItem::HOVER_GROUP,
+                                                                    |style| style.visible(),
+                                                                )
+                                                            })
+                                                            .child(Icon::new(direction).xsmall()),
+                                                    )
+                                                    .into_any_element()
+                                            } else {
+                                                label.into_any_element()
+                                            }
+                                        })
                                         .when_some(
                                             item.description.clone(),
                                             |this, description| {
                                                 this.child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_start(cx)
+                                                    h_flex()
+                                                        .flex_row_dir(cx)
+                                                        .min_w_0()
+                                                        .gap_1()
                                                         .text_xs()
                                                         .text_color(cx.theme().muted_foreground)
-                                                        .child(description),
+                                                        .when_some(
+                                                            item.description_icon.clone(),
+                                                            |line, icon| {
+                                                                line.child(
+                                                                    icon.xsmall().flex_none(),
+                                                                )
+                                                            },
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_start(cx)
+                                                                .child(description),
+                                                        ),
                                                 )
                                             },
                                         ),
                                 )
-                                .when_some(item.suffix.clone(), |this, suffix| {
+                                .when_some(suffix.as_ref(), |this, suffix| {
                                     this.child(suffix(window, cx).into_any_element())
                                 }),
                         )
                         .when_some(
-                            row.submenu.clone(),
+                            row.submenu.clone().filter(|_| !inline_caret),
                             |this, open_state| {
                                 this.child(
-                                    Button::new("caret")
-                                        .xsmall()
-                                        .ghost()
-                                        .tab_stop(focus.is_none())
-                                        .disabled(is_disabled)
-                                        .accessibility_label(item.caret_accessibility_label())
-                                        .aria_expanded(is_open)
-                                        .icon(
-                                            // Points toward the end edge while
-                                            // closed and turns down when open.
-                                            Icon::new(if rtl {
-                                                IconName::ChevronLeft
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .size_4()
-                                            .when(
-                                                is_open,
-                                                |this| {
-                                                    // A quarter turn toward down: clockwise
-                                                    // from right, counter-clockwise from left.
-                                                    this.rotate(percentage(
-                                                        if rtl { 270. } else { 90. } / 360.,
-                                                    ))
-                                                },
-                                            ),
-                                        )
-                                        .when(!is_disabled, |this| {
-                                            this.on_click({
-                                                let row = row.clone();
-                                                move |_, window, cx| {
-                                                    // Avoid trigger item click, just expand/collapse submenu
-                                                    cx.stop_propagation();
-                                                    row.set_open(!*open_state.read(cx), window, cx);
-                                                }
-                                            })
-                                        }),
+                                    div()
+                                        .when(item.caret_on_hover && !is_focused, |this| {
+                                            this.invisible().group_hover(
+                                                SidebarMenuItem::HOVER_GROUP,
+                                                |style| style.visible(),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("caret")
+                                                .xsmall()
+                                                .ghost()
+                                                .tab_stop(focus.is_none())
+                                                .disabled(is_disabled)
+                                                .accessibility_label(
+                                                    item.caret_accessibility_label(),
+                                                )
+                                                .aria_expanded(is_open)
+                                                .icon(
+                                                    // Points toward the end edge while
+                                                    // closed and turns down when open.
+                                                    Icon::new(if rtl {
+                                                        IconName::ChevronLeft
+                                                    } else {
+                                                        IconName::ChevronRight
+                                                    })
+                                                    .size_4()
+                                                    .when(is_open, |this| {
+                                                        // A quarter turn toward down: clockwise
+                                                        // from right, counter-clockwise from left.
+                                                        this.rotate(percentage(
+                                                            if rtl { 270. } else { 90. } / 360.,
+                                                        ))
+                                                    }),
+                                                )
+                                                .when(!is_disabled, |this| {
+                                                    this.on_click({
+                                                        let row = row.clone();
+                                                        move |_, window, cx| {
+                                                            // Avoid trigger item click, just expand/collapse submenu
+                                                            cx.stop_propagation();
+                                                            row.set_open(
+                                                                !*open_state.read(cx),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })
+                                                }),
+                                        ),
                                 )
                             },
                         )
@@ -998,7 +1250,7 @@ impl PreparedItem {
                     })
                     .a11y_disabled(is_disabled)
                     .into_any_element()
-                    .map(|row| with_context_menu(row, context_menu)),
+                    .map(|element| with_context_menu(element, context_menu, &row, focus)),
             )
             .when(is_open, |this| {
                 this.child(
@@ -1013,9 +1265,9 @@ impl PreparedItem {
                         .ps(gpui::rems(0.625), cx)
                         .py_0p5()
                         .children(
-                            children
-                                .into_iter()
-                                .map(|item| item.render(focus, focused_item, window, cx)),
+                            children.into_iter().map(|item| {
+                                item.render(focus, focused_item, reveal_item, window, cx)
+                            }),
                         ),
                 )
             })
@@ -1032,6 +1284,94 @@ impl Styled for SidebarMenuItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn lazy_disclosure_actions_and_label_keep_one_identity(cx: &mut gpui::TestAppContext) {
+        use gpui::{Render, point, px};
+        use gpui_base::test_support::{find, find_all};
+
+        struct Harness {
+            focus: FocusHandle,
+            expanded: bool,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let app = cx.entity();
+                let children = self
+                    .expanded
+                    .then(|| SidebarMenuItem::new("Child").id("child"));
+                SidebarMenu::new()
+                    .track_focus(&self.focus)
+                    .accessibility_label("Projects")
+                    .child(
+                        SidebarMenuItem::new("Title")
+                            .id("parent")
+                            .label_content(|_, _| div().child("Custom label"))
+                            .tooltip("Account and model")
+                            .expandable(true)
+                            .disclosure_label("Toggle children")
+                            .open(self.expanded)
+                            .on_open_change(move |open, _, cx| {
+                                app.update(cx, |a, cx| {
+                                    a.expanded = *open;
+                                    cx.notify();
+                                })
+                            })
+                            .children(children)
+                            .suffix(|_, _| Button::new("details").label("Info"))
+                            .actions(|_, _| Button::new("add-item").label("Add")),
+                    )
+                    .render("tree", w, cx)
+            }
+        }
+        cx.update(crate::init);
+        let (app, cx) = cx.add_window_view(|_, cx| Harness {
+            focus: cx.focus_handle(),
+            expanded: false,
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(px(12.), px(220.)), None, Default::default());
+        cx.run_until_parked();
+        let at = cx.update(|w, _| {
+            assert_eq!(
+                find(w, &[], &"tree".into()).unwrap().label(),
+                Some("Projects")
+            );
+            let row = find(w, &[], &"sidebar-item".into()).unwrap();
+            assert_eq!(row.label(), Some("Title"));
+            assert_eq!(row.expanded(), Some(false));
+            assert_eq!(
+                find(w, &[], &"caret".into()).unwrap().label(),
+                Some("Toggle children")
+            );
+            assert!(find(w, &[], &"add-item".into()).is_none());
+            assert!(find(w, &[], &"details".into()).is_some());
+            row.bounds().center()
+        });
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.run_until_parked();
+        cx.update(|w, _| {
+            assert!(find(w, &[], &"add-item".into()).is_some());
+            assert!(find(w, &[], &"details".into()).is_none());
+        });
+        cx.simulate_mouse_move(point(px(12.), px(220.)), None, Default::default());
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            assert!(find(w, &[], &"add-item".into()).is_none());
+            w.focus(&app.read(cx).focus.clone(), cx);
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.update(|w, _| {
+            assert_eq!(find_all(w, &[], &"sidebar-item".into()).len(), 2);
+            assert!(find(w, &[], &"add-item".into()).is_some());
+        });
+        cx.simulate_keystrokes("right left left");
+        cx.run_until_parked();
+        cx.update(|w, _| assert_eq!(find_all(w, &[], &"sidebar-item".into()).len(), 1));
+    }
 
     #[test]
     fn collapsed_icon_item_uses_label_as_tooltip() {
@@ -1364,6 +1704,7 @@ mod tests {
                     .child(
                         SidebarMenuItem::new("Projects")
                             .description("2 threads")
+                            .description_icon(IconName::Search)
                             .accessibility_description("Running")
                             .open(self.open)
                             .on_open_change(move |open, _, cx| {

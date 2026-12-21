@@ -1,4 +1,7 @@
-use crate::{Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeSet, highlighter::HighlightTheme};
+use crate::{
+    Theme, ThemeColor, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeSet,
+    highlighter::HighlightTheme,
+};
 #[allow(unused)]
 use anyhow::Result;
 use gpui::{App, Global, SharedString};
@@ -175,8 +178,18 @@ impl ThemeRegistry {
         &self.default_themes[&ThemeMode::Dark]
     }
 
+    /// Parse a JSON theme set and register it with [`Self::load_themes`].
     pub fn load_themes_from_str(&mut self, content: &str) -> anyhow::Result<()> {
-        let theme_set = serde_json::from_str::<ThemeSet>(content)?;
+        self.load_themes(serde_json::from_str(content)?);
+        Ok(())
+    }
+
+    /// Register the themes in a [`ThemeSet`], keeping the first theme with each name.
+    ///
+    /// Use this when an application builds or adjusts a palette before
+    /// registration. As with [`Self::load_themes_from_str`], existing entries
+    /// (including defaults) keep their identity and file associations.
+    pub fn load_themes(&mut self, theme_set: ThemeSet) {
         for theme in theme_set.themes {
             if !self.themes.contains_key(&theme.name) {
                 let theme_name = theme.name.clone();
@@ -184,7 +197,25 @@ impl ThemeRegistry {
                 self.has_custom_themes = true;
             }
         }
-        Ok(())
+    }
+
+    /// Adjust the color tokens of each currently registered theme once,
+    /// using its resolved palette including inherited defaults.
+    ///
+    /// Theme names, modes and file paths stay intact. Held snapshots and
+    /// live windows are unchanged until the application reapplies the
+    /// registered theme. Call this again after reloading theme files.
+    pub fn update_colors(&mut self, mut update: impl FnMut(&Theme, &mut ThemeConfigColors)) {
+        for theme in self.themes.values_mut() {
+            let mut resolved = Theme::default();
+            resolved.apply_config(theme);
+            update(&resolved, &mut Rc::make_mut(theme).colors);
+        }
+        for default in self.default_themes.values_mut() {
+            if let Some(registered) = self.themes.get(&default.name) {
+                *default = Rc::clone(registered);
+            }
+        }
     }
 
     fn init_default_themes(&mut self) {
@@ -335,6 +366,83 @@ impl ThemeRegistry {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_updates_cover_defaults_and_keep_existing_snapshots_and_sources() {
+        let mut registry = ThemeRegistry::default();
+        registry.init_default_themes();
+        registry
+            .load_themes_from_str(
+                r##"{"themes":[{"name":"Sky","mode":"light","colors":{"background":"#bbccdd"}}]}"##,
+            )
+            .unwrap();
+        registry.theme_paths.insert("Sky".into(), "sky.json".into());
+        let before = registry.default_light_theme().clone();
+        let previous = before.colors.muted_foreground.clone();
+        let mut calls = 0;
+        registry.update_colors(|palette, colors| {
+            calls += 1;
+            colors.muted_foreground = Some(
+                if palette.mode.is_dark() {
+                    "#abcdef"
+                } else {
+                    "#123456"
+                }
+                .into(),
+            );
+        });
+        assert_eq!(calls, registry.themes.len());
+        assert_eq!(registry.theme_path("Sky"), Some(Path::new("sky.json")));
+        assert_eq!(before.colors.muted_foreground, previous);
+        assert!(Rc::ptr_eq(
+            registry.default_light_theme(),
+            &registry.themes()[&before.name]
+        ));
+        assert_eq!(
+            registry.themes()["Sky"].colors.muted_foreground.as_deref(),
+            Some("#123456")
+        );
+        assert_eq!(
+            registry
+                .default_light_theme()
+                .colors
+                .muted_foreground
+                .as_deref(),
+            Some("#123456")
+        );
+        assert_eq!(
+            registry
+                .default_dark_theme()
+                .colors
+                .muted_foreground
+                .as_deref(),
+            Some("#abcdef")
+        );
+    }
+
+    #[test]
+    fn typed_and_json_theme_sets_share_first_registration_wins() {
+        let mut registry = ThemeRegistry::default();
+        registry.init_default_themes();
+        let default = registry.default_dark_theme().clone();
+        let json = r##"{"themes":[{"name":"Ocean","mode":"dark","colors":{"muted.foreground":"#444444"}}]}"##;
+        let mut set: ThemeSet = serde_json::from_str(json).unwrap();
+        set.themes[0].colors.muted_foreground = Some("#aaaaaa".into());
+        set.themes.push(ThemeConfig {
+            name: default.name.clone(),
+            ..Default::default()
+        });
+        registry.load_themes(set);
+        let adjusted = registry.themes()["Ocean"].clone();
+        registry.load_themes_from_str(json).unwrap();
+        assert!(Rc::ptr_eq(&registry.themes()["Ocean"], &adjusted));
+        assert_eq!(adjusted.colors.muted_foreground.as_deref(), Some("#aaaaaa"));
+        assert!(Rc::ptr_eq(&registry.themes()[&default.name], &default));
+        assert_eq!(registry.theme_path("Ocean"), None);
+        assert!(registry.has_custom_themes);
+        assert!(registry.load_themes_from_str("{").is_err());
+        assert!(Rc::ptr_eq(&registry.themes()["Ocean"], &adjusted));
+    }
 
     #[test]
     fn reload_says_which_file_each_theme_came_from_and_which_did_not_load() {

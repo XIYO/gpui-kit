@@ -342,3 +342,48 @@ fn an_error_takes_the_place_of_the_description(cx: &mut TestAppContext) {
         (false, vec!["Enter a valid address".to_owned()])
     );
 }
+
+#[gpui::test]
+fn plain_labels_descriptions_and_validation_are_accessible(cx: &mut TestAppContext) {
+    struct Example;
+
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Form::horizontal()
+                .child(
+                    Field::new()
+                        .label("Destination")
+                        .description("Changes are shared.")
+                        .child(crate::button::Button::new("path").label("Garden")),
+                )
+                .child(
+                    Field::new()
+                        .label("Project")
+                        .description("This text is hidden.")
+                        .error("Select a project."),
+                )
+                .child(Field::new().label_indent(false).error("Unable to save."))
+        }
+    }
+
+    cx.update(crate::init);
+    let (_, cx) = cx.add_window_view(|_, _| Example);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = data["nodes"].as_object().unwrap();
+    let has = |role: &str, label: &str| {
+        nodes
+            .values()
+            .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+    };
+    assert!(has("Group", "Destination"));
+    assert!(has("Button", "Garden"));
+    assert!(tree.contains("Changes are shared."), "{tree}");
+    assert!(!tree.contains("This text is hidden."));
+    assert!(has("Alert", "Select a project."));
+    assert!(has("Alert", "Unable to save."));
+}

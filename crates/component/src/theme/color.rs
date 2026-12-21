@@ -66,7 +66,7 @@ mod oklab {
 
     /// Convert sRGB component to linear RGB
     #[inline]
-    fn to_linear(c: f32) -> f32 {
+    pub(super) fn to_linear(c: f32) -> f32 {
         if c <= 0.04045 {
             c / 12.92
         } else {
@@ -205,7 +205,7 @@ impl Colorize for Hsla {
     }
 
     /// Reference:
-    /// https://github.com/bevyengine/bevy/blob/85eceb022da0326b47ac2b0d9202c9c9f01835bb/crates/bevy_color/src/hsla.rs#L112
+    /// <https://github.com/bevyengine/bevy/blob/85eceb022da0326b47ac2b0d9202c9c9f01835bb/crates/bevy_color/src/hsla.rs#L112>
     fn mix(&self, other: Self, factor: f32) -> Self {
         let factor = factor.clamp(0.0, 1.0);
         let inv = 1.0 - factor;
@@ -659,6 +659,34 @@ pub fn white() -> Hsla {
     DEFAULT_COLORS.white.hsla
 }
 
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    0.2126 * oklab::to_linear(rgb.r)
+        + 0.7152 * oklab::to_linear(rgb.g)
+        + 0.0722 * oklab::to_linear(rgb.b)
+}
+
+/// WCAG contrast ratio from 1 (identical) through 21 (black on white).
+///
+/// The foreground is composited over the background. Pass the resolved
+/// opaque surface, including any translucent layers behind the foreground.
+pub fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
+    let text = relative_luminance(background.blend(foreground)) + 0.05;
+    let surface = relative_luminance(background) + 0.05;
+    text.max(surface) / text.min(surface)
+}
+
+/// Choose whichever of black and white gives higher contrast on a resolved,
+/// opaque background. The contrast ratios meet at (L + 0.05)² = 0.0525.
+pub fn readable_color_on(background: Hsla) -> Hsla {
+    let luminance = relative_luminance(background) + 0.05;
+    if luminance * luminance > 0.0525 {
+        black()
+    } else {
+        white()
+    }
+}
+
 color_methods!(slate);
 color_methods!(gray);
 color_methods!(zinc);
@@ -941,6 +969,22 @@ mod tests {
     use gpui::{rgb, rgba};
 
     use super::*;
+
+    #[test]
+    fn contrast_composites_foreground_before_measuring() {
+        let light = white();
+        let dark = black();
+        assert!((contrast_ratio(light, dark) - 21.).abs() < 0.001);
+        assert_eq!(contrast_ratio(dark, light), contrast_ratio(light, dark));
+        assert_eq!(contrast_ratio(dark.opacity(0.), light), 1.);
+        let gray = light.blend(dark.opacity(0.5));
+        let ratio = contrast_ratio(dark.opacity(0.5), light);
+        assert!((ratio - contrast_ratio(gray, light)).abs() < 0.001);
+        assert!((1. ..21.).contains(&ratio));
+        assert_eq!(readable_color_on(gray), dark);
+        assert_eq!(readable_color_on(dark), light);
+        assert_eq!(readable_color_on(light), dark);
+    }
 
     #[test]
     fn test_default_colors() {

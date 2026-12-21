@@ -1302,3 +1302,24 @@ fn without_the_search_field_the_state_focuses_the_pages(cx: &mut TestAppContext)
     assert_eq!(page_after("down enter", cx), 1);
     assert_eq!(page_after("down enter", cx), 2);
 }
+
+#[gpui::test]
+fn shared_settings_input_keeps_text_focus_and_programmatic_queries(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let (input, state) = cx.update(|w, cx| {
+        let input = cx.new(|cx| InputState::new(w, cx).default_value("profile"));
+        let state = cx.new(|cx| SettingsState::with_search_input(input.clone(), cx));
+        assert_eq!(state.read(cx).query(cx), "profile");
+        assert_eq!(
+            state.read(cx).focus_handle(cx),
+            input.read(cx).focus_handle(cx)
+        );
+        state.update(cx, |s, cx| s.set_query("theme", w, cx));
+        assert_eq!(input.read(cx).value(), "theme");
+        (input, state)
+    });
+    cx.update(|w, cx| {
+        input.update(cx, |field, cx| field.set_value("model", w, cx));
+        assert_eq!(state.read(cx).query(cx), "model");
+    });
+}

@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use gpui::{
     AlignItems, AnyElement, AnyView, App, Axis, Div, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Rems, RenderOnce, SharedString, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, Pixels, Rems, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -37,6 +38,15 @@ pub enum FieldBuilder {
     String(SharedString),
     Element(Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>),
     View(AnyView),
+}
+
+impl FieldBuilder {
+    fn plain_text(&self) -> Option<SharedString> {
+        match self {
+            Self::String(text) => Some(text.clone()),
+            Self::Element(_) | Self::View(_) => None,
+        }
+    }
 }
 
 impl Default for FieldBuilder {
@@ -292,7 +302,22 @@ impl RenderOnce for Field {
             gap / 2.
         };
 
+        let name = self.label.as_ref().and_then(FieldBuilder::plain_text);
+        let description = self
+            .description
+            .as_ref()
+            .filter(|_| self.error.is_none())
+            .and_then(FieldBuilder::plain_text);
         v_flex()
+            // Scope the label, control and feedback together. Custom content
+            // keeps its own semantics. Preserve the control's accessible name.
+            .id(self.id)
+            .when(name.is_some() || description.is_some(), |field| {
+                field
+                    .role(gpui::Role::Group)
+                    .when_some(name, |field, name| field.aria_label(name))
+                    .when_some(description, |field, text| field.aria_description(text))
+            })
             .flex_1()
             .gap(gap / 2.)
             .col_span(self.col_span)
@@ -301,9 +326,8 @@ impl RenderOnce for Field {
             .refine_style(&self.style)
             .when(!self.visible, |this| this.hidden())
             .child(
-                // This warp for aligning the Label + Input
+                // Align the label and control.
                 wrap_div(layout, cx)
-                    .id(self.id)
                     .gap(inner_gap)
                     .when_some(self.align_items, |this, align| {
                         this.map(|this| match align {
@@ -359,6 +383,9 @@ impl RenderOnce for Field {
                     .map(|this| match self.error {
                         Some(error) => this.child(
                             h_flex()
+                                .id("field-error")
+                                .role(gpui::Role::Alert)
+                                .aria_label(error.clone())
                                 .flex_row_dir(cx)
                                 .min_w_0()
                                 .gap_1()

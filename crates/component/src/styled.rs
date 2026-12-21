@@ -158,9 +158,8 @@ pub trait ThemeStyled: Styled + Sized {
 
     /// Give this element the surface, edge, shadow and radius of a popover.
     ///
-    /// This is the one surface every popup shares — Popover, PopupMenu, Select,
-    /// Combobox, DatePicker and the editor's hover popovers — so they cannot
-    /// drift apart. See [`popover_shadow`] for what the shadow is modelled on.
+    /// Popover, PopupMenu, Select, Combobox, DatePicker and editor hover
+    /// popovers share this surface style.
     fn popover_style(self, cx: &App) -> Self;
 
     /// Round this element as far as its size allows — a circle if it is square,

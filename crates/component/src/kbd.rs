@@ -130,8 +130,8 @@ impl Kbd {
     /// Return the Platform specific keybinding string by KeyStroke using the
     /// compile-time target OS.
     ///
-    /// macOS: https://support.apple.com/en-us/HT201236
-    /// Windows: https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec
+    /// [macOS](https://support.apple.com/en-us/HT201236)
+    /// [Windows](https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec)
     pub fn format(key: &Keystroke) -> String {
         let os = if cfg!(target_os = "macos") {
             OperatingSystem::Mac
@@ -146,9 +146,9 @@ impl Kbd {
     /// Return the OS-specific keybinding string for `key` using the runtime
     /// [`OperatingSystem`] (e.g. `cx.platform_info().os`).
     ///
-    /// macOS/iOS: https://support.apple.com/en-us/HT201236
-    /// Windows/Linux: https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec
-    pub(crate) fn format_for_os(key: &Keystroke, os: OperatingSystem) -> String {
+    /// [macOS/iOS](https://support.apple.com/en-us/HT201236)
+    /// [Windows/Linux](https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec)
+    pub fn format_for_os(key: &Keystroke, os: OperatingSystem) -> String {
         let is_apple = matches!(os, OperatingSystem::Mac | OperatingSystem::Ios);
         let separator = if is_apple { "" } else { "+" };
 

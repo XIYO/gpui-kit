@@ -72,7 +72,7 @@ pub trait SearchableListDelegate: Sized + 'static {
 
     /// Optional header element for the given section index.
     ///
-    /// Deprecated: override [`render_section_header`] instead (provides `Window` + `App` access).
+    /// Override [`Self::render_section_header`] to access the window and app.
     #[deprecated]
     fn section(&self, _section: usize) -> Option<AnyElement> {
         None
