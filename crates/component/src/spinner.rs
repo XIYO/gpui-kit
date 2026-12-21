@@ -1,17 +1,20 @@
 use crate::{Icon, IconName, Sizable, Size};
 use gpui::{
-    Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement, RenderOnce, Styled as _,
-    Transformation, Window, div, ease_in_out, percentage, prelude::FluentBuilder as _,
+    Animation, AnimationExt as _, App, Easing, Hsla, IntoElement, ParentElement, RenderOnce,
+    Styled as _, TimedTransformation, Transformation, Window, div, percentage,
+    prelude::FluentBuilder as _,
 };
 use std::time::Duration;
+
+const PERIOD: Duration = Duration::from_millis(800);
 
 /// A cycling loading spinner.
 #[derive(IntoElement)]
 pub struct Spinner {
     size: Size,
     icon: Icon,
-    speed: Duration,
-    easing: Box<dyn Fn(f32) -> f32>,
+    animation: Option<Animation>,
+    max_fps: Option<f32>,
     color: Option<Hsla>,
 }
 
@@ -20,8 +23,8 @@ impl Spinner {
     pub fn new() -> Self {
         Self {
             size: Size::Medium,
-            speed: Duration::from_secs_f64(0.8),
-            easing: Box::new(ease_in_out),
+            animation: None,
+            max_fps: None,
             icon: Icon::new(IconName::Loader),
             color: None,
         }
@@ -43,10 +46,30 @@ impl Spinner {
         self
     }
 
-    /// Set the easing function.
-    pub fn ease(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self {
-        self.easing = Box::new(easing);
+    /// Set the rotation animation, including the cycle duration, easing and
+    /// repetition. By default a full turn repeats every 800 milliseconds.
+    /// The platform's reduced-motion setting still applies.
+    pub fn animation(mut self, animation: Animation) -> Self {
+        self.animation = Some(animation);
         self
+    }
+
+    /// Limit the frame rate of this spinner. The built-in rotation advances
+    /// on the existing scene without requesting view renders. The limit also
+    /// applies to a custom [`Self::animation`], replacing its frame rate cap.
+    pub fn with_max_fps(mut self, max_fps: f32) -> Self {
+        self.max_fps = Some(max_fps);
+        self
+    }
+
+    /// Change only the easing of the current animation. Custom easing runs
+    /// on each animation step instead of using the built-in scene rotation.
+    pub fn ease(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self {
+        let animation = self
+            .animation
+            .take()
+            .unwrap_or_else(|| Animation::new(PERIOD).repeat());
+        self.animation(animation.with_easing(easing))
     }
 }
 
@@ -59,22 +82,29 @@ impl Sizable for Spinner {
 
 impl RenderOnce for Spinner {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .child(
-                self.icon
-                    .with_size(self.size)
-                    .when_some(self.color, |this, color| this.text_color(color))
-                    .with_animation(
-                        "circle",
-                        Animation::new(self.speed).repeat().with_easing(self.easing),
-                        |this, delta| {
-                            // Easing may overshoot `0..=1`; `percentage`
-                            // accepts a fraction of one turn only.
-                            this.transform(Transformation::rotate(percentage(delta.clamp(0., 1.))))
-                        },
-                    ),
-            )
-            .into_element()
+        let icon = self
+            .icon
+            .with_size(self.size)
+            .when_some(self.color, |this, color| this.text_color(color));
+        match self.animation {
+            None => {
+                let mut turn = TimedTransformation::rotation(PERIOD, Transformation::default())
+                    .with_easing(Easing::EaseInOut);
+                if let Some(limit) = self.max_fps {
+                    turn = turn.with_max_fps(limit);
+                }
+                div().child(icon.timed_transform(turn))
+            }
+            Some(mut animation) => {
+                if let Some(limit) = self.max_fps {
+                    animation = animation.with_max_fps(limit);
+                }
+                div().child(icon.with_animation("circle", animation, |this, delta| {
+                    // Easing may overshoot the fraction of a turn accepted by percentage.
+                    this.transform(Transformation::rotate(percentage(delta.clamp(0., 1.))))
+                }))
+            }
+        }
     }
 }
 
@@ -92,6 +122,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn built_in_rotation_does_not_request_layout_frames(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        struct Host(Rc<Cell<usize>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div()
+                    .child(Spinner::new())
+                    .child(Spinner::new().with_max_fps(20.))
+            }
+        }
+        let renders = Rc::new(Cell::new(0));
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| Host(renders.clone()));
+        cx.run_until_parked();
+        let before = renders.get();
+        assert!(before > 0);
+        for _ in 0..4 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(250));
+            assert_eq!(
+                window
+                    .update(cx, |_, w, cx| w.simulate_next_frame(cx))
+                    .unwrap(),
+                0
+            );
+            cx.run_until_parked();
+        }
+        assert_eq!(renders.get(), before);
+    }
+
+    #[gpui::test]
     fn reduced_motion_spinner_is_static_and_requests_no_frame(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let window = cx.open_window(size(px(100.), px(100.)), |_, _| SpinnerHost);
@@ -103,6 +165,36 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[gpui::test]
+    fn custom_rotation_uses_the_supplied_duration_and_easing(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        struct Timed(Rc<Cell<f32>>);
+        impl Render for Timed {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let progress = self.0.clone();
+                Spinner::new()
+                    .animation(Animation::new(Duration::from_secs(2)).repeat())
+                    .ease(move |t| {
+                        progress.set(t);
+                        t
+                    })
+            }
+        }
+        let progress = Rc::new(Cell::new(-1.));
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| Timed(progress.clone()));
+        cx.run_until_parked();
+        assert!(progress.get().abs() < 0.01);
+        cx.background_executor
+            .advance_clock(Duration::from_millis(500));
+        let frames = window
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(frames > 0);
+        cx.run_until_parked();
+        assert!((progress.get() - 0.25).abs() < 0.01, "{}", progress.get());
     }
 
     /// A back easing leaves `0..=1` near its end. A rotation is periodic, but

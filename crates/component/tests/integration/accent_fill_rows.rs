@@ -15,28 +15,67 @@ use gpui_component::{
     searchable_list::SearchableListItemElement,
 };
 
-/// Records the text color its parent hands down to its content.
+#[derive(Default)]
+struct Colors {
+    built: Cell<Option<Hsla>>,
+    painted: Cell<Option<Hsla>>,
+}
+
+impl Colors {
+    fn inherited(&self) -> Hsla {
+        let built = self.built.get().expect("the content must render");
+        assert_eq!(
+            self.painted.get(),
+            Some(built),
+            "the painted text must match"
+        );
+        built
+    }
+}
+
+/// Record the inherited color both when composing the content and when
+/// painting it. A retained row need not rebuild on every pointer move.
 #[derive(IntoElement)]
-struct TextColor(Rc<Cell<Option<Hsla>>>);
+struct TextColor(Rc<Colors>);
 
 impl RenderOnce for TextColor {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        self.0.set(Some(window.text_style().color));
+        self.0.built.set(Some(window.text_style().color));
         div()
             .debug_selector(|| "content".into())
             .w(px(80.))
             .h(px(16.))
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| self.0.painted.set(Some(window.text_style().color)),
+                )
+                .size_full(),
+            )
     }
 }
 
 struct Harness {
     build: Box<dyn Fn(TextColor) -> AnyElement>,
-    color: Rc<Cell<Option<Hsla>>>,
+    color: Rc<Colors>,
 }
 
 impl Render for Harness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        (self.build)(TextColor(self.color.clone()))
+        // The test pointer starts at the window origin. A row filling the
+        // root would already be hovered at first paint, so moving to its
+        // center would never exercise an actual hover transition.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .debug_selector(|| "outside".into())
+                    .h(px(32.))
+                    .flex_none(),
+            )
+            .child((self.build)(TextColor(self.color.clone())))
     }
 }
 
@@ -66,7 +105,7 @@ fn content_color(
     hovered: bool,
     build: impl Fn(TextColor) -> AnyElement + 'static,
 ) -> Hsla {
-    let color = Rc::new(Cell::new(None));
+    let color = Rc::new(Colors::default());
     let (_, cx) = cx.add_window_view({
         let color = color.clone();
         move |_, _| Harness {
@@ -75,14 +114,22 @@ fn content_color(
         }
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    let resting = color.inherited();
     if hovered {
+        let outside = cx.debug_bounds("outside").expect("space outside the row");
         let content = cx
             .debug_bounds("content")
             .expect("the content must lay out");
+        assert!(!outside.contains(&content.center()));
         cx.simulate_mouse_move(content.center(), None, Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let active = color.inherited();
+        cx.simulate_mouse_move(outside.center(), None, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(color.inherited(), resting, "leaving restores the row color");
+        return active;
     }
-    color.get().expect("the content must render")
+    resting
 }
 
 #[gpui::test]

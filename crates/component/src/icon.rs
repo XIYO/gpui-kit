@@ -142,13 +142,21 @@ pub(crate) enum IconSource {
     Data(Arc<[u8]>),
 }
 
+// Keep the common, fixed transform inline. Only animated icons need the
+// larger pair of poses, and clones can share that immutable description.
+#[derive(Clone, Debug, PartialEq)]
+enum IconTransform {
+    Fixed(Transformation),
+    Timed(Arc<gpui::TimedTransformation>),
+}
+
 #[derive(Clone, IntoElement)]
 pub struct Icon {
     style: StyleRefinement,
     source: IconSource,
     text_color: Option<Hsla>,
     size: Option<Size>,
-    transformation: Option<Transformation>,
+    transformation: Option<IconTransform>,
 }
 
 impl Default for Icon {
@@ -223,7 +231,17 @@ impl Icon {
 
     /// Set the SVG transformation, replacing any previous transformation or rotation.
     pub fn transform(mut self, transformation: gpui::Transformation) -> Self {
-        self.transformation = Some(transformation);
+        self.transformation = Some(IconTransform::Fixed(transformation));
+        self
+    }
+
+    /// Repeat a transformation on the painted SVG without rebuilding its view.
+    ///
+    /// The starting pose determines clipping and is shown with reduced motion.
+    /// This replaces any previous [`Self::transform`] or [`Self::rotate`].
+    /// See [`gpui::Svg::with_timed_transformation`] for layout and hit testing.
+    pub fn timed_transform(mut self, transformation: gpui::TimedTransformation) -> Self {
+        self.transformation = Some(IconTransform::Timed(Arc::new(transformation)));
         self
     }
 
@@ -234,9 +252,8 @@ impl Icon {
     /// Rotate the icon by the given angle
     ///
     /// Replaces any previous transformation or rotation.
-    pub fn rotate(mut self, radians: impl Into<Radians>) -> Self {
-        self.transformation = Some(Transformation::rotate(radians));
-        self
+    pub fn rotate(self, radians: impl Into<Radians>) -> Self {
+        self.transform(Transformation::rotate(radians))
     }
 
     fn resolved(mut self, cx: &App) -> Self {
@@ -272,9 +289,13 @@ impl Icon {
                 IconSource::Path(path) => this.path(path),
                 IconSource::Data(data) => this.data(&data),
             })
-            .when_some(self.transformation, |this, transformation| {
-                this.with_transformation(transformation)
-            })
+            .when_some(
+                self.transformation,
+                |this, transformation| match transformation {
+                    IconTransform::Fixed(pose) => this.with_transformation(pose),
+                    IconTransform::Timed(motion) => this.with_timed_transformation(*motion),
+                },
+            )
     }
 }
 
@@ -345,7 +366,10 @@ mod tests {
         };
         assert_eq!(copy.as_ref(), SVG);
         assert!(Arc::ptr_eq(original, copy));
-        assert_eq!(cloned.transformation, Some(transformation));
+        assert_eq!(
+            cloned.transformation,
+            Some(IconTransform::Fixed(transformation))
+        );
         assert_eq!(cloned.size, icon.size);
         assert_eq!(cloned.text_color, icon.text_color);
 
@@ -356,7 +380,34 @@ mod tests {
         let rotated = icon.rotate(gpui::radians(std::f32::consts::PI));
         assert_eq!(
             rotated.transformation,
-            Some(Transformation::rotate(gpui::radians(std::f32::consts::PI)))
+            Some(IconTransform::Fixed(Transformation::rotate(gpui::radians(
+                std::f32::consts::PI
+            ))))
+        );
+    }
+
+    #[test]
+    fn timed_icons_share_motion_and_the_last_transform_wins() {
+        let rotation = gpui::TimedTransformation::rotation(
+            std::time::Duration::from_secs(1),
+            Transformation::default(),
+        );
+        let pose = Transformation::scale(size(0.5, 0.5));
+        let icon = Icon::default()
+            .data(SVG)
+            .transform(pose)
+            .timed_transform(rotation);
+        let copy = icon.clone();
+        let (Some(IconTransform::Timed(a)), Some(IconTransform::Timed(b))) =
+            (&icon.transformation, &copy.transformation)
+        else {
+            panic!("timed transform must replace the fixed pose");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert_eq!(**a, rotation);
+        assert_eq!(
+            copy.transform(pose).transformation,
+            Some(IconTransform::Fixed(pose))
         );
     }
 

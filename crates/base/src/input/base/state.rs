@@ -16503,53 +16503,35 @@ impl InputBaseState<crate::input::TextareaMode> {
         Self::new_in_mode(window, cx)
     }
 
+    /// Horizontal space reserved for the caret when wrapping a textarea.
+    ///
+    /// To align an editor with a static text run, give its text column the
+    /// run's wrapping width plus this margin. Outer padding and any leading
+    /// scrollbar clearance are separate.
+    pub const SOFT_WRAP_MARGIN: Pixels = RIGHT_MARGIN;
+
+    /// Update the auto-grow bounds and fit the current content.
     pub fn set_auto_grow(&mut self, min_rows: usize, max_rows: usize, cx: &mut Context<Self>) {
-        self.mode = LayoutMode::auto_grow(min_rows, max_rows.max(min_rows));
+        self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self.mode.update_auto_grow(&self.display_map);
         cx.notify();
     }
 
-    /// Set the number of rows for the multi-line Textarea.
-    ///
-    /// This is only used when `multi_line` is set to true. The input is at least
-    /// this many lines tall.
-    ///
-    /// default: 1
+    /// Set the height in rows, or the row limit for an auto-growing field.
     #[doc(hidden)]
     pub fn rows(mut self, rows: usize) -> Self {
-        match &mut self.mode {
-            LayoutMode::PlainText { rows: r, .. } | LayoutMode::CodeEditor { rows: r, .. } => {
-                *r = rows
-            }
-            LayoutMode::AutoGrow {
-                max_rows: max_r,
-                rows: r,
-                ..
-            } => {
-                *r = rows;
-                *max_r = rows;
-            }
-        }
+        self.mode.set_row_limit(rows);
         self
     }
 
+    /// Update the height in rows, or the row limit for an auto-growing field.
     pub fn set_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
-        match &mut self.mode {
-            LayoutMode::PlainText { rows: value, .. }
-            | LayoutMode::CodeEditor { rows: value, .. } => *value = rows,
-            LayoutMode::AutoGrow {
-                rows: value,
-                max_rows,
-                ..
-            } => {
-                *value = rows;
-                *max_rows = rows;
-            }
-        }
+        self.mode.set_row_limit(rows);
         cx.notify();
     }
 
     /// Grow with the content from `min_rows` through `max_rows`.
+    /// At least one row remains visible. A smaller maximum uses the minimum.
     pub fn auto_grow(mut self, min_rows: usize, max_rows: usize) -> Self {
         self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self

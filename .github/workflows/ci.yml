@@ -150,7 +150,7 @@ jobs:
     runs-on: ${{ matrix.run_on }}
     defaults:
       run:
-        # `$TEST_EXCLUDES` must word-split, which PowerShell does not do.
+        # Parse the generated Cargo exclusions as an array on every runner.
         shell: bash
     steps:
       - uses: actions/checkout@v4
@@ -183,10 +183,11 @@ jobs:
       # this single run also covers the headless UI integration tests in
       # `crates/kit/tests`; `gpui-component-story/driver` adds the driver's.
       - name: Test
-        run: >-
-          cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support,gpui-component-story/driver --locked
-          $TEST_EXCLUDES
+        run: |
+          read -r -a excludes <<< "$TEST_EXCLUDES"
+          cargo test --workspace --exclude gpui-shell \
+            --features gpui-component-story/test-support,gpui-component-story/driver --locked \
+            "${excludes[@]}"
       - name: Test the standalone Kit-only consumer
         run: |
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
@@ -194,10 +195,11 @@ jobs:
           cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml
       - name: Doc tests
         if: ${{ matrix.run_on == 'macos-latest' || github.event_name == 'pull_request' }}
-        run: >-
-          cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support,gpui-component-story/driver --locked
-          $TEST_EXCLUDES --doc
+        run: |
+          read -r -a excludes <<< "$TEST_EXCLUDES"
+          cargo test --workspace --exclude gpui-shell \
+            --features gpui-component-story/test-support,gpui-component-story/driver --locked \
+            "${excludes[@]}" --doc
       # `crates/kit/tests/rendering.rs` and `driver_rendering.rs` need a real
       # renderer and are opted out of the default test set; select them with
       # the same feature set so they reuse the build above.
@@ -206,10 +208,11 @@ jobs:
         run: sudo apt-get install -y mesa-vulkan-drivers
       - name: UI rendering tests
         if: ${{ matrix.run_on != 'windows-latest' }}
-        run: >-
-          cargo test --workspace --exclude gpui-shell
-          --features gpui-component-story/test-support,gpui-component-story/driver --locked
-          $TEST_EXCLUDES --test rendering --test driver_rendering
+        run: |
+          read -r -a excludes <<< "$TEST_EXCLUDES"
+          cargo test --workspace --exclude gpui-shell \
+            --features gpui-component-story/test-support,gpui-component-story/driver --locked \
+            "${excludes[@]}" --test rendering --test driver_rendering
       # Outside debug builds the driver must ignore `GPUI_KIT_DRIVER`: no
       # socket, and the application runs and quits normally. Turning debug
       # assertions off for `gpui-kit` alone is the condition a release build
@@ -267,15 +270,12 @@ jobs:
           cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml --no-default-features --features fast
       - name: Test Component with GPUI Fast
         run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
-      # The headless UI integration tests run on gpui-pre in the `test` job;
-      # this runs them on Fast too, where focus and redraw differ. The skipped
-      # test fails on Fast on main as well (a hovered row's content keeps
-      # `foreground`) and is left out until that is fixed.
+      # The test job uses gpui-pre. Check the same pointer, keyboard and
+      # accessibility paths on Fast, where focus and redraw differ.
       - name: Test Component's UI integration with GPUI Fast
         run: >-
           cargo test -p gpui-component --no-default-features --features gpui-fast
-          --test integration --locked --
-          --skip accent_fill_rows::searchable_list_cursor_and_hover_rows_use_accent_foreground
+          --test integration --test alert_a11y --locked
       - name: Test WebView
         run: cargo test -p gpui-webview --features gpui-fast,gpui-kit/gpui-fast --locked
 

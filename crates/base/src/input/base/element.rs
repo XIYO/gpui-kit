@@ -4053,15 +4053,21 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let state = self.state.read(cx);
         let line_height = window.line_height();
+        let measure_wrapped_rows = state.mode.is_auto_grow() && state.soft_wrap;
 
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         if state.is_multi_line() {
             style.flex_grow = 1.0;
             style.size.height = relative(1.).into();
-            // At least `rows` tall (auto grow: the content's rows, capped at
-            // `max_rows`); a taller parent still fills it.
-            let rows = state.mode.max_rows().min(state.mode.rows());
+            // For wrapped auto-grow, the current rows still describe the last
+            // width. Use only the configured minimum here so a wider field
+            // can shrink to the measured height in this same layout pass.
+            let rows = if measure_wrapped_rows {
+                state.mode.min_rows()
+            } else {
+                state.mode.max_rows().min(state.mode.rows())
+            };
             // Round up to a whole device pixel: taffy snaps lengths to the
             // nearest device pixel, which at fractional scales (e.g. 5/3)
             // would make the box shorter than its rows.
@@ -4072,7 +4078,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        if !(state.mode.is_auto_grow() && state.soft_wrap) {
+        if !measure_wrapped_rows {
             return (window.request_layout(style, [], cx), ());
         }
         // Auto grow: the rows are only known once the text is wrapped at the
@@ -5663,6 +5669,100 @@ mod tests {
             height >= line * wrapped as f32 - px(0.01),
             "{height:?} for {wrapped} rows of {line:?}"
         );
+    }
+
+    struct ResizedTextarea {
+        field: Entity<crate::input::TextareaState>,
+        width: Pixels,
+    }
+
+    impl Render for ResizedTextarea {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                div()
+                    .w(self.width)
+                    .line_height(px(23.))
+                    .child(crate::input::Textarea::new(&self.field)),
+            )
+        }
+    }
+
+    /// A width change can remove wrapped lines. The first frame must fit
+    /// the new content even if the previous width reached the row cap.
+    #[gpui::test]
+    fn auto_grow_releases_previous_wrapped_rows_on_the_first_wider_frame(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| ResizedTextarea {
+            width: px(96.),
+            field: cx.new(|cx| {
+                crate::input::TextareaState::new(window, cx)
+                    .auto_grow(2, 5)
+                    .default_value(
+                        "One two three four five six seven eight nine ten eleven twelve.",
+                    )
+            }),
+        });
+        let field = view.read_with(cx, |v, _| v.field.clone());
+        let first_frame = |cx: &mut VisualTestContext, width: Pixels| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, _| v.width = width);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let input = field.read(cx);
+                let rows = input.display_map().wrap_row_count();
+                let column = input.text_bounds().unwrap().size;
+                assert_eq!(
+                    input.display_map().wrap_width(),
+                    Some(column.width - crate::input::TextareaState::SOFT_WRAP_MARGIN)
+                );
+                let height = column.height;
+                let expected = input.line_height().unwrap() * rows.clamp(2, 5) as f32;
+                assert_eq!(
+                    height, expected,
+                    "first frame at {width:?}, {rows} wrapped rows"
+                );
+                rows
+            })
+        };
+        assert!(first_frame(cx, px(96.)) >= 5);
+        assert!(first_frame(cx, px(736.)) <= 2);
+        assert!(first_frame(cx, px(96.)) >= 5);
+        assert!(first_frame(cx, px(260.)) < 5);
+    }
+
+    #[gpui::test]
+    fn resizing_keeps_fixed_rows_and_unwrapped_auto_grow_height(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for fixed in [true, false] {
+            let (view, cx) = cx.add_window_view(move |window, cx| ResizedTextarea {
+                width: px(160.),
+                field: cx.new(|cx| {
+                    let field = crate::input::TextareaState::new(window, cx);
+                    let field = if fixed {
+                        field.rows(4)
+                    } else {
+                        field.auto_grow(2, 5).soft_wrap(false)
+                    };
+                    field.default_value(
+                        "One two three four five six seven eight nine ten.\nSecond\nThird",
+                    )
+                }),
+            });
+            for width in [px(160.), px(736.), px(96.)] {
+                cx.update(|window, cx| {
+                    view.update(cx, |v, _| v.width = width);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let field = view.read(cx).field.read(cx);
+                    let rows = if fixed { 4. } else { 3. };
+                    assert_eq!(
+                        field.text_bounds().unwrap().size.height,
+                        field.line_height().unwrap() * rows,
+                        "fixed={fixed} at {width:?}"
+                    );
+                });
+            }
+        }
     }
 
     struct FirstFrameHarness(Option<Entity<crate::input::TextareaState>>);
